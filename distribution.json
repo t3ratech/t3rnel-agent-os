@@ -1,0 +1,80 @@
+{
+ "product": "t3rnel-agent-os",
+ "note": "Where the public t3rnel-agent-os repo and its docs are listed. Free destinations only; paid-only surfaces are recorded ineligible by vetting, not listed here.",
+ "destinations": [
+  {
+   "id": "product-hunt",
+   "name": "Product Hunt",
+   "url": "https://www.producthunt.com/posts/t3rnel-agent-os",
+   "kind": "launch",
+   "auth": "account",
+   "state": "not-started"
+  },
+  {
+   "id": "openalternative",
+   "name": "OpenAlternative",
+   "url": "https://openalternative.co",
+   "kind": "directory",
+   "auth": "account",
+   "state": "not-started",
+   "note": "Open-source only — agent-os is GPL, eligible."
+  },
+  {
+   "id": "alternativeto",
+   "name": "AlternativeTo",
+   "url": "https://alternativeto.net",
+   "kind": "directory",
+   "auth": "account",
+   "state": "not-started"
+  },
+  {
+   "id": "slant",
+   "name": "Slant",
+   "url": "https://www.slant.co",
+   "kind": "directory",
+   "auth": "account",
+   "state": "not-started"
+  },
+  {
+   "id": "theresanaiforthat",
+   "name": "There's An AI For That",
+   "url": "https://theresanaiforthat.com",
+   "kind": "directory",
+   "auth": "account",
+   "state": "not-started"
+  },
+  {
+   "id": "awesome-ai-agents",
+   "name": "Awesome AI Agents (PR)",
+   "url": "https://github.com/topics/awesome-ai-agents",
+   "kind": "awesome-list-pr",
+   "auth": "github",
+   "state": "not-started"
+  },
+  {
+   "id": "dev-to-article",
+   "name": "dev.to launch article",
+   "url": "https://dev.to/t3ratech",
+   "kind": "article",
+   "auth": "account",
+   "state": "not-started"
+  },
+  {
+   "id": "show-hn",
+   "name": "Show HN",
+   "url": "https://news.ycombinator.com/show",
+   "kind": "launch",
+   "auth": "account",
+   "state": "not-started",
+   "note": "One-shot launch post; operator approval required."
+  },
+  {
+   "id": "indie-hackers",
+   "name": "Indie Hackers",
+   "url": "https://www.indiehackers.com",
+   "kind": "community",
+   "auth": "session",
+   "state": "not-started"
+  }
+ ]
+}

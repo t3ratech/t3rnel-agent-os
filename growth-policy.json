@@ -1,0 +1,92 @@
+{
+ "product": "t3rnel-agent-os",
+ "canonical_url": "https://github.com/t3ratech/t3rnel-agent-os",
+ "own_subjects": {
+  "domain": "github.com/t3ratech/t3rnel-agent-os",
+  "devto_user": "t3ratech",
+  "moltbook_agent": "t3rnelagentos"
+ },
+ "competitors": [
+  {
+   "kind": "domain",
+   "id": "github.com/openfang",
+   "label": "OpenFang upstream runtime"
+  },
+  {
+   "kind": "domain",
+   "id": "openclaw.ai",
+   "label": "OpenClaw agent runtime"
+  },
+  {
+   "kind": "domain",
+   "id": "mcp.so",
+   "label": "MCP server index"
+  },
+  {
+   "kind": "domain",
+   "id": "smithery.ai",
+   "label": "Smithery registry"
+  }
+ ],
+ "tracked_keywords_file": "config/growth/tracked-keywords.json",
+ "channels": {
+  "reddit": {
+   "marketing": "snoogrow",
+   "account": "u/tkaviya",
+   "note": "All reddit marketing runs through SnooGrow (app.snoogrow.com) — 90:10 rule enforcement, approval per post. Zernio reddit posting is banned (shadow-ban risk). Our own reddit accounts are scrape-only and never post.",
+   "posting": "approval_required"
+  }
+ },
+ "approval_classes": {
+  "auto": [
+   "track_keyword",
+   "emit_access_skill",
+   "distribution_resync",
+   "metric_observation",
+   "rank_observation",
+   "dead_link_fix",
+   "structured_data_fix"
+  ],
+  "preapproved": [
+   {
+    "action": "add_directory_kind",
+    "requires": {
+     "free_source": true,
+     "objective_fields": true
+    },
+    "note": "A new directory kind qualifies only when a clean, free, objective scraping source exists — the collector must reach it at rung http or cheaper."
+   },
+   {
+    "action": "surface_eval",
+    "note": "Destination vetting is read-only analysis; approved for agent-os on creation 2026-11-30."
+   },
+   {
+    "action": "fetch:session",
+    "note": "Session reads run unattended; approved for agent-os on creation 2026-11-30."
+   }
+  ],
+  "approval_required": [
+   "add_news_category",
+   "new_feature",
+   "new_content_surface",
+   "publish_listing",
+   "external_post",
+   "store_listing_copy_change",
+   "post_comment",
+   "submit_awesome_list_pr"
+  ],
+  "note": "Repo listing copy, README changes and any public post need operator approval. Tracking, metrics and read-only destination vetting stay automatic."
+ },
+ "budgets": {
+  "max_auto_per_run": 10,
+  "max_approvals_per_run": 10
+ },
+ "expected_signals": [
+  "stars",
+  "forks",
+  "repo_mentions",
+  "directory_listings",
+  "show_hn_mentions",
+  "moltbook_mentions"
+ ]
+}
