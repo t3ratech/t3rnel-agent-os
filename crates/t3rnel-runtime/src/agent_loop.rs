@@ -337,7 +337,7 @@ async fn recall_progressive_memories(
 ) -> Vec<t3rnel_types::memory::MemoryFragment> {
     let filter = namespace.filter_for("semantic", session.agent_id);
     let query_embedding = if let Some(emb) = embedding_driver {
-        match emb.embed_one(query).await {
+        match emb.embed_query(query).await {
             Ok(query_vec) => Some(query_vec),
             Err(e) => {
                 warn!("Embedding recall failed, falling back to text search: {e}");

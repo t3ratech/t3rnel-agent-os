@@ -16,6 +16,7 @@ members = [
     "crates/t3rnel-hands",
     "crates/t3rnel-extensions",
     "crates/t3rnel-mcp",
+    "crates/t3rnel-model-watch",
     "bridge",
     "sdk/rust/t3rnel-egress",
     "xtask",

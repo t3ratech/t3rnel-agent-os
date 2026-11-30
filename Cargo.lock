@@ -5312,6 +5312,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3rnel-model-watch"
+version = "0.6.4"
+dependencies = [
+ "axum 0.8.9",
+ "clap",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "t3rnel-prompts"
 version = "0.6.4"
 dependencies = [

@@ -75,10 +75,7 @@ models = [
     { id = "@cf/openai/gpt-oss-120b", name = "@cf/openai/gpt-oss-120b", tier = "free", status = "verified" },
     { id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", name = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", tier = "free", status = "verified" },
     { id = "@cf/zai-org/glm-4.7-flash", name = "@cf/zai-org/glm-4.7-flash", tier = "free", status = "verified" },
-    { id = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", name = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", tier = "free", status = "verified" },
-    { id = "@cf/qwen/qwq-32b", name = "@cf/qwen/qwq-32b", tier = "free", status = "verified" },
     { id = "@cf/moonshotai/kimi-k2.6", name = "@cf/moonshotai/kimi-k2.6", tier = "free", status = "unavailable" },
-    { id = "@cf/nvidia/nemotron-3-120b-a12b", name = "@cf/nvidia/nemotron-3-120b-a12b", tier = "free", status = "verified" },
     { id = "@cf/meta/m2m100-1.2b", name = "@cf/meta/m2m100-1.2b", tier = "free", status = "unprobed" },
     { id = "@cf/ai4bharat/indictrans2-en-indic-1B", name = "@cf/ai4bharat/indictrans2-en-indic-1B", tier = "free", status = "unprobed" },
     { id = "@cf/black-forest-labs/flux-2-dev", name = "@cf/black-forest-labs/flux-2-dev", tier = "free", status = "unprobed" },
@@ -86,9 +83,6 @@ models = [
     { id = "@cf/leonardo/lucid-origin", name = "@cf/leonardo/lucid-origin", tier = "free", status = "unprobed" },
     { id = "@cf/leonardo/phoenix-1.0", name = "@cf/leonardo/phoenix-1.0", tier = "free", status = "unprobed" },
     { id = "@cf/black-forest-labs/flux-1-schnell", name = "@cf/black-forest-labs/flux-1-schnell", tier = "free", status = "unprobed" },
-    { id = "@cf/stabilityai/stable-diffusion-xl-base-1.0", name = "@cf/stabilityai/stable-diffusion-xl-base-1.0", tier = "free", status = "unprobed" },
-    { id = "@cf/bytedance/stable-diffusion-xl-lightning", name = "@cf/bytedance/stable-diffusion-xl-lightning", tier = "free", status = "unprobed" },
-    { id = "@cf/lykon/dreamshaper-8-lcm", name = "@cf/lykon/dreamshaper-8-lcm", tier = "free", status = "unprobed" },
     { id = "@cf/meta/llama-3.2-11b-vision-instruct", name = "@cf/meta/llama-3.2-11b-vision-instruct", tier = "free", status = "unavailable" },
     { id = "@cf/moondream/moondream3.1-9B-A2B", name = "@cf/moondream/moondream3.1-9B-A2B", tier = "free", status = "verified" },
     { id = "@cf/llava-hf/llava-1.5-7b-hf", name = "@cf/llava-hf/llava-1.5-7b-hf", tier = "free", status = "unavailable" },
@@ -135,8 +129,6 @@ base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
 models = [
     { id = "openai/gpt-oss-120b", name = "openai/gpt-oss-120b", tier = "free", status = "verified" },
-    { id = "llama-3.3-70b-versatile", name = "llama-3.3-70b-versatile", tier = "free", status = "verified" },
-    { id = "llama-3.1-8b-instant", name = "llama-3.1-8b-instant", tier = "free", status = "verified" },
     { id = "whisper-large-v3-turbo", name = "whisper-large-v3-turbo", tier = "free", status = "unprobed" },
     { id = "whisper-large-v3", name = "whisper-large-v3", tier = "free", status = "unprobed" },
     { id = "canopylabs/orpheus-v1-english", name = "canopylabs/orpheus-v1-english", tier = "free", status = "unprobed" },
@@ -190,25 +182,12 @@ models = [
     { id = "minimaxai/minimax-m3", name = "minimaxai/minimax-m3", tier = "free", status = "unavailable" },
     { id = "stepfun-ai/step-3.7-flash", name = "stepfun-ai/step-3.7-flash", tier = "free", status = "verified" },
     { id = "nvidia/riva-translate-4b-instruct-v2", name = "nvidia/riva-translate-4b-instruct-v2", tier = "free", status = "verified" },
-    { id = "nvidia/riva-translate-4b-instruct-v1.1", name = "nvidia/riva-translate-4b-instruct-v1.1", tier = "free", status = "verified" },
     { id = "nvidia/riva-translate-4b-instruct", name = "nvidia/riva-translate-4b-instruct", tier = "free", status = "unavailable" },
-    { id = "google/diffusiongemma-26b-a4b-it", name = "google/diffusiongemma-26b-a4b-it", tier = "free", status = "verified" },
-    { id = "meta/llama-3.2-90b-vision-instruct", name = "meta/llama-3.2-90b-vision-instruct", tier = "free", status = "verified" },
     { id = "nvidia/nemotron-nano-12b-v2-vl", name = "nvidia/nemotron-nano-12b-v2-vl", tier = "free", status = "verified" },
     { id = "writer/palmyra-fin-70b-32k", name = "writer/palmyra-fin-70b-32k", tier = "free", status = "unavailable" },
     { id = "nvidia/llama-3.1-nemotron-ultra-253b-v1", name = "nvidia/llama-3.1-nemotron-ultra-253b-v1", tier = "free", status = "unavailable" },
     { id = "nvidia/nemotron-parse", name = "nvidia/nemotron-parse", tier = "free", status = "unprobed" },
-    { id = "nvidia/nemoretriever-parse", name = "nvidia/nemoretriever-parse", tier = "free", status = "unprobed" },
     { id = "google/deplot", name = "google/deplot", tier = "free", status = "unprobed" },
-    { id = "baai/bge-m3", name = "baai/bge-m3", tier = "free", status = "unavailable" },
-    { id = "nvidia/nv-embedqa-e5-v5", name = "nvidia/nv-embedqa-e5-v5", tier = "free", status = "unprobed" },
-    { id = "nvidia/nemotron-3-embed-1b", name = "nvidia/nemotron-3-embed-1b", tier = "free", status = "unprobed" },
-    { id = "snowflake/arctic-embed-l", name = "snowflake/arctic-embed-l", tier = "free", status = "unprobed" },
-    { id = "nvidia/nv-embed-v1", name = "nvidia/nv-embed-v1", tier = "free", status = "unprobed" },
-    { id = "nvidia/llama-3.2-nv-embedqa-1b-v1", name = "nvidia/llama-3.2-nv-embedqa-1b-v1", tier = "free", status = "unprobed" },
-    { id = "nvidia/llama-nemotron-embed-1b-v2", name = "nvidia/llama-nemotron-embed-1b-v2", tier = "free", status = "unprobed" },
-    { id = "nvidia/llama-nemotron-embed-vl-1b-v2", name = "nvidia/llama-nemotron-embed-vl-1b-v2", tier = "free", status = "unprobed" },
-    { id = "nvidia/nv-embedqa-mistral-7b-v2", name = "nvidia/nv-embedqa-mistral-7b-v2", tier = "free", status = "unprobed" },
 ]
 
 [providers.openrouter]
@@ -252,9 +231,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -264,16 +241,11 @@ recovery_strategy = "exponential_backoff"
 [categories.analysis]
 description = "Data analysis, reasoning, BI and research agents"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -284,16 +256,11 @@ recovery_strategy = "exponential_backoff"
 description = "Deep research, literature review and synthesis agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -307,9 +274,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -320,13 +285,10 @@ recovery_strategy = "exponential_backoff"
 description = "Multi-agent orchestration, routing and delegation agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -336,16 +298,11 @@ recovery_strategy = "exponential_backoff"
 [categories.planning]
 description = "Task decomposition, planning and scheduling agents"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -359,9 +316,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -372,13 +327,10 @@ recovery_strategy = "exponential_backoff"
 description = "Social posting, community management and engagement agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -393,9 +345,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -406,15 +356,12 @@ recovery_strategy = "exponential_backoff"
 description = "Machine translation and localization agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/riva-translate-4b-instruct-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/riva-translate-4b-instruct-v1.1", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/m2m100-1.2b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/ai4bharat/indictrans2-en-indic-1B", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -424,15 +371,11 @@ recovery_strategy = "exponential_backoff"
 [categories.image_generation]
 description = "Text-to-image generation agents"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -441,8 +384,6 @@ recovery_strategy = "exponential_backoff"
 [categories.image_understanding]
 description = "Vision, OCR-lite and image reasoning agents"
 fallback_chain = [
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/moondream/moondream3.1-9B-A2B", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -452,15 +393,11 @@ recovery_strategy = "exponential_backoff"
 [categories.graphic_design]
 description = "Design, layout and visual asset generation agents"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -469,15 +406,11 @@ recovery_strategy = "exponential_backoff"
 [categories.video_generation]
 description = "Text-to-video generation agents (see note: no configured provider serves video today)"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -486,8 +419,6 @@ recovery_strategy = "exponential_backoff"
 [categories.video_understanding]
 description = "Video analysis and frame reasoning agents"
 fallback_chain = [
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/moondream/moondream3.1-9B-A2B", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -547,15 +478,11 @@ recovery_strategy = "exponential_backoff"
 [categories.nft_generation]
 description = "NFT artwork generation — MUST use real generative image models, never script-drawn SVG"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -564,16 +491,11 @@ recovery_strategy = "exponential_backoff"
 [categories.autonomous_trading]
 description = "Autonomous trading and execution agents"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -583,16 +505,11 @@ recovery_strategy = "exponential_backoff"
 [categories.quantitative_analysis]
 description = "Quantitative research and backtesting agents"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -602,14 +519,11 @@ recovery_strategy = "exponential_backoff"
 [categories.market_watcher]
 description = "Market monitoring and alerting agents"
 fallback_chain = [
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -620,9 +534,7 @@ description = "Document parsing, extraction and OCR agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-parse", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-parse", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -632,14 +544,10 @@ recovery_strategy = "exponential_backoff"
 [categories.embeddings]
 description = "Text embedding and vector generation agents"
 fallback_chain = [
-    { provider = "nvidia", model = "nvidia/nemotron-3-embed-1b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/nv-embedqa-mistral-7b-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
+    { provider = "nvidia", model = "nvidia/nemotron-3.5-embed-1b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
+    { provider = "nvidia", model = "nvidia/nemotron-3.5-embed-8b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/qwen/qwen3-embedding-0.6b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/nemotron-3-embed-1b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/google/embeddinggemma-300m", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "snowflake/arctic-embed-l", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/nv-embedqa-mistral-7b-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/llama-3.2-nv-embedqa-1b-v1", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/pfnet/plamo-embedding-1b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -650,13 +558,8 @@ recovery_strategy = "exponential_backoff"
 description = "Search result reranking agents"
 fallback_chain = [
     { provider = "cloudflare", model = "@cf/baai/bge-reranker-base", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/llama-nemotron-embed-vl-1b-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/llama-nemotron-embed-vl-1b-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "nvidia/nv-embedqa-mistral-7b-v2", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/huggingface/distilbert-sst-2-int8", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -668,7 +571,6 @@ description = "Very large context window agents"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
@@ -680,14 +582,11 @@ recovery_strategy = "exponential_backoff"
 [categories.memory]
 description = "Memory consolidation, recall and summarization agents"
 fallback_chain = [
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -701,10 +600,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -714,16 +610,11 @@ recovery_strategy = "exponential_backoff"
 [categories.autonomous_control]
 description = "Fully autonomous control-loop agents"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -734,13 +625,10 @@ recovery_strategy = "exponential_backoff"
 description = "General agents (inherits the orchestration capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -751,13 +639,10 @@ recovery_strategy = "exponential_backoff"
 description = "Marketing agents (inherits the social_media capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -772,9 +657,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -784,14 +667,11 @@ recovery_strategy = "exponential_backoff"
 [categories.monitoring]
 description = "Monitoring agents (inherits the market_watcher capability chain)"
 fallback_chain = [
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -805,9 +685,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -822,9 +700,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -839,9 +715,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -856,9 +730,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -873,9 +745,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -890,9 +760,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -907,9 +775,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -924,9 +790,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -936,16 +800,11 @@ recovery_strategy = "exponential_backoff"
 [categories.architect]
 description = "Architect agents (inherits the planning capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -955,16 +814,11 @@ recovery_strategy = "exponential_backoff"
 [categories.architecture]
 description = "Architecture agents (inherits the planning capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -974,16 +828,11 @@ recovery_strategy = "exponential_backoff"
 [categories.project_management]
 description = "Project Management agents (inherits the planning capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -993,16 +842,11 @@ recovery_strategy = "exponential_backoff"
 [categories.management]
 description = "Management agents (inherits the planning capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1017,9 +861,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1034,9 +876,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1047,16 +887,11 @@ recovery_strategy = "exponential_backoff"
 description = "News Curation agents (inherits the research capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1067,16 +902,11 @@ recovery_strategy = "exponential_backoff"
 description = "Business Research agents (inherits the research capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1087,16 +917,11 @@ recovery_strategy = "exponential_backoff"
 description = "Legal agents (inherits the research capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1107,16 +932,11 @@ recovery_strategy = "exponential_backoff"
 description = "Health agents (inherits the research capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1126,16 +946,11 @@ recovery_strategy = "exponential_backoff"
 [categories.security]
 description = "Security agents (inherits the analysis capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1145,16 +960,11 @@ recovery_strategy = "exponential_backoff"
 [categories.finance]
 description = "Finance agents (inherits the quantitative_analysis capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1164,16 +974,11 @@ recovery_strategy = "exponential_backoff"
 [categories.personal_finance]
 description = "Personal Finance agents (inherits the quantitative_analysis capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1183,16 +988,11 @@ recovery_strategy = "exponential_backoff"
 [categories.trading]
 description = "Trading agents (inherits the autonomous_trading capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1207,9 +1007,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1224,9 +1022,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1241,9 +1037,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1254,13 +1048,10 @@ recovery_strategy = "exponential_backoff"
 description = "Sales agents (inherits the social_media capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1271,13 +1062,10 @@ recovery_strategy = "exponential_backoff"
 description = "Customer Support agents (inherits the social_media capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1288,13 +1076,10 @@ recovery_strategy = "exponential_backoff"
 description = "Support agents (inherits the social_media capability chain)"
 fallback_chain = [
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1309,9 +1094,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1326,10 +1109,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1344,10 +1124,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1362,10 +1139,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1380,10 +1154,7 @@ fallback_chain = [
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1393,16 +1164,11 @@ recovery_strategy = "exponential_backoff"
 [categories.home_automation]
 description = "Home Automation agents (inherits the autonomous_control capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1412,16 +1178,11 @@ recovery_strategy = "exponential_backoff"
 [categories.home_pilot]
 description = "Home Pilot agents (inherits the autonomous_control capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1431,16 +1192,11 @@ recovery_strategy = "exponential_backoff"
 [categories.smart_home]
 description = "Smart Home agents (inherits the autonomous_control capability chain)"
 fallback_chain = [
-    { provider = "cloudflare", model = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/qwen/qwq-32b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/nvidia/nemotron-3-120b-a12b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "groq", model = "openai/gpt-oss-120b", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/openai/gpt-oss-120b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "nvidia", model = "nvidia/nemotron-3-ultra-550b-a55b", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.3-70b-versatile", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "groq", model = "llama-3.1-8b-instant", api_key_env = "GROQ_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/zai-org/glm-4.7-flash", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
@@ -1450,15 +1206,11 @@ recovery_strategy = "exponential_backoff"
 [categories.media]
 description = "Media agents (inherits the graphic_design capability chain)"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -1467,15 +1219,11 @@ recovery_strategy = "exponential_backoff"
 [categories.design]
 description = "Design agents (inherits the graphic_design capability chain)"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -1484,15 +1232,11 @@ recovery_strategy = "exponential_backoff"
 [categories.ui_ux_design]
 description = "Ui Ux Design agents (inherits the graphic_design capability chain)"
 fallback_chain = [
-    { provider = "nvidia", model = "google/diffusiongemma-26b-a4b-it", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-dev", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-2-klein-9b", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/lucid-origin", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/leonardo/phoenix-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/black-forest-labs/flux-1-schnell", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/stabilityai/stable-diffusion-xl-base-1.0", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/bytedance/stable-diffusion-xl-lightning", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
-    { provider = "cloudflare", model = "@cf/lykon/dreamshaper-8-lcm", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]
 retry_profile = "model"
@@ -1501,8 +1245,6 @@ recovery_strategy = "exponential_backoff"
 [categories.voice_video]
 description = "Voice Video agents (inherits the video_understanding capability chain)"
 fallback_chain = [
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
-    { provider = "nvidia", model = "meta/llama-3.2-90b-vision-instruct", api_key_env = "NVIDIA_API_KEY", tier = "free" },
     { provider = "cloudflare", model = "@cf/moondream/moondream3.1-9B-A2B", api_key_env = "CLOUDFLARE_API_KEY", tier = "free" },
     { provider = "freellm", model = "auto", api_key_env = "FREELLM_API_KEY" },
 ]

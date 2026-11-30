@@ -10,6 +10,7 @@ use t3rnel_types::model_catalog::{
     FIREWORKS_BASE_URL, GROQ_BASE_URL, LMSTUDIO_BASE_URL, MISTRAL_BASE_URL, OLLAMA_BASE_URL,
     OPENAI_BASE_URL, TOGETHER_BASE_URL, VLLM_BASE_URL,
 };
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
@@ -45,6 +46,13 @@ pub trait EmbeddingDriver: Send + Sync {
     /// Compute embedding vectors for a batch of texts.
     async fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError>;
 
+    /// Compute the embedding of a text that is being SEARCHED FOR. Asymmetric retrieval models
+    /// embed a query differently from stored text; the default treats them alike, which is right
+    /// for symmetric models.
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbeddingError> {
+        self.embed_one(text).await
+    }
+
     /// Compute embedding for a single text.
     async fn embed_one(&self, text: &str) -> Result<Vec<f32>, EmbeddingError> {
         let results = self.embed(&[text]).await?;
@@ -67,13 +75,42 @@ pub struct OpenAIEmbeddingDriver {
     base_url: String,
     model: String,
     client: reqwest::Client,
-    dims: usize,
+    /// Starts as a guess from the model name; replaced by the length of the first real vector.
+    dims: AtomicUsize,
+    /// The provider wants every request tagged `query` or `passage` (NVIDIA NeMo, Cohere, Voyage).
+    /// Guessed from the model name, and learnt from the provider's own refusal.
+    asymmetric: AtomicBool,
+}
+
+/// Whether a text is being stored or searched for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InputKind {
+    Passage,
+    Query,
+}
+
+impl InputKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            InputKind::Passage => "passage",
+            InputKind::Query => "query",
+        }
+    }
+}
+
+/// Model names known to be asymmetric, so the first request is already right. Anything else
+/// that turns out to be asymmetric is learnt from the provider's 400 (see `embed_with`).
+fn looks_asymmetric(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    (m.contains("nemotron") && m.contains("embed")) || m.contains("embedqa") || m.contains("nv-embed")
 }
 
 #[derive(Serialize)]
 struct EmbedRequest<'a> {
     model: &'a str,
     input: &'a [&'a str],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_type: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -91,14 +128,75 @@ impl OpenAIEmbeddingDriver {
     pub fn new(config: EmbeddingConfig) -> Result<Self, EmbeddingError> {
         // Infer dimensions from model name (common models)
         let dims = infer_dimensions(&config.model);
+        let asymmetric = looks_asymmetric(&config.model);
 
         Ok(Self {
             api_key: Zeroizing::new(config.api_key),
             base_url: config.base_url,
             model: config.model,
             client: reqwest::Client::new(),
-            dims,
+            dims: AtomicUsize::new(dims),
+            asymmetric: AtomicBool::new(asymmetric),
         })
+    }
+
+    /// One request, tagged with `kind` when the provider needs it. A 400 that says `input_type`
+    /// is required teaches the driver and the request is retried once, so a new asymmetric model
+    /// works without anyone listing it.
+    async fn embed_with(
+        &self,
+        texts: &[&str],
+        kind: InputKind,
+    ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        if texts.is_empty() {
+            return Ok(vec![]);
+        }
+        let url = format!("{}/embeddings", self.base_url);
+        let mut learnt = false;
+        loop {
+            let asymmetric = self.asymmetric.load(Ordering::Relaxed);
+            let body = EmbedRequest {
+                model: &self.model,
+                input: texts,
+                input_type: asymmetric.then_some(kind.as_str()),
+            };
+            let mut req = self.client.post(&url).json(&body);
+            if !self.api_key.as_str().is_empty() {
+                req = req.header("Authorization", format!("Bearer {}", self.api_key.as_str()));
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| EmbeddingError::Http(e.to_string()))?;
+            let status = resp.status().as_u16();
+            if status != 200 {
+                let body_text = resp.text().await.unwrap_or_default();
+                if status == 400 && !asymmetric && !learnt && body_text.contains("input_type") {
+                    self.asymmetric.store(true, Ordering::Relaxed);
+                    learnt = true;
+                    continue;
+                }
+                return Err(EmbeddingError::Api {
+                    status,
+                    message: body_text,
+                });
+            }
+            let data: EmbedResponse = resp
+                .json()
+                .await
+                .map_err(|e| EmbeddingError::Parse(e.to_string()))?;
+            let embeddings: Vec<Vec<f32>> = data.data.into_iter().map(|d| d.embedding).collect();
+            if let Some(first) = embeddings.first() {
+                // The real vector length beats any guess from the model name.
+                self.dims.store(first.len(), Ordering::Relaxed);
+            }
+            debug!(
+                "Embedded {} texts (dims={})",
+                embeddings.len(),
+                embeddings.first().map(|e| e.len()).unwrap_or(0)
+            );
+            return Ok(embeddings);
+        }
     }
 }
 
@@ -115,6 +213,9 @@ fn infer_dimensions(model: &str) -> usize {
         "all-mpnet-base-v2" => 768,
         "nomic-embed-text" => 768,
         "mxbai-embed-large" => 1024,
+        // NVIDIA NeMo retrieval
+        m if m.contains("nemotron-3.5-embed-8b") => 4096,
+        m if m.contains("nemotron") && m.contains("embed") => 2048,
         // Default to 1536 (most common)
         _ => 1536,
     }
@@ -123,54 +224,19 @@ fn infer_dimensions(model: &str) -> usize {
 #[async_trait]
 impl EmbeddingDriver for OpenAIEmbeddingDriver {
     async fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-        if texts.is_empty() {
-            return Ok(vec![]);
-        }
+        self.embed_with(texts, InputKind::Passage).await
+    }
 
-        let url = format!("{}/embeddings", self.base_url);
-        let body = EmbedRequest {
-            model: &self.model,
-            input: texts,
-        };
-
-        let mut req = self.client.post(&url).json(&body);
-        if !self.api_key.as_str().is_empty() {
-            req = req.header("Authorization", format!("Bearer {}", self.api_key.as_str()));
-        }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| EmbeddingError::Http(e.to_string()))?;
-        let status = resp.status().as_u16();
-
-        if status != 200 {
-            let body_text = resp.text().await.unwrap_or_default();
-            return Err(EmbeddingError::Api {
-                status,
-                message: body_text,
-            });
-        }
-
-        let data: EmbedResponse = resp
-            .json()
-            .await
-            .map_err(|e| EmbeddingError::Parse(e.to_string()))?;
-
-        // Update dimensions from actual response if available
-        let embeddings: Vec<Vec<f32>> = data.data.into_iter().map(|d| d.embedding).collect();
-
-        debug!(
-            "Embedded {} texts (dims={})",
-            embeddings.len(),
-            embeddings.first().map(|e| e.len()).unwrap_or(0)
-        );
-
-        Ok(embeddings)
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbeddingError> {
+        self.embed_with(&[text], InputKind::Query)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| EmbeddingError::Parse("Empty embedding response".to_string()))
     }
 
     fn dimensions(&self) -> usize {
-        self.dims
+        self.dims.load(Ordering::Relaxed)
     }
 }
 
@@ -415,5 +481,113 @@ mod tests {
             Some("http://192.168.0.1:11434/"),
         );
         assert!(driver.is_ok());
+    }
+
+    // -- input_type / asymmetric models, against a mock provider ------------------------------
+
+    use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Mock {
+        /// The JSON body of every request received.
+        seen: Arc<Mutex<Vec<serde_json::Value>>>,
+        /// Answer 400 "input_type is required" to a request that lacks it.
+        needs_input_type: bool,
+        dims: usize,
+    }
+
+    async fn handler(
+        State(m): State<Mock>,
+        Json(body): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        m.seen.lock().unwrap().push(body.clone());
+        if m.needs_input_type && body.get("input_type").is_none() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"message": "'input_type' parameter is required for asymmetric models"})),
+            );
+        }
+        let n = body["input"].as_array().map(|a| a.len()).unwrap_or(1);
+        let data: Vec<_> = (0..n)
+            .map(|_| serde_json::json!({"embedding": vec![0.5_f32; m.dims]}))
+            .collect();
+        (StatusCode::OK, Json(serde_json::json!({"data": data})))
+    }
+
+    async fn serve(mock: Mock) -> String {
+        let app = Router::new().route("/v1/embeddings", post(handler)).with_state(mock);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://127.0.0.1:{port}/v1")
+    }
+
+    fn driver(model: &str, base: String) -> OpenAIEmbeddingDriver {
+        OpenAIEmbeddingDriver::new(EmbeddingConfig {
+            provider: "test".into(),
+            model: model.into(),
+            api_key: "k".into(),
+            base_url: base,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_symmetric_model_sends_no_input_type_and_reports_its_real_dimensions() {
+        let mock = Mock { dims: 7, ..Default::default() };
+        let base = serve(mock.clone()).await;
+        let d = driver("text-embedding-3-small", base);
+        assert_eq!(d.dimensions(), 1536, "a guess until the first answer");
+        d.embed(&["a"]).await.unwrap();
+        assert!(mock.seen.lock().unwrap()[0].get("input_type").is_none());
+        assert_eq!(d.dimensions(), 7, "the real vector length replaces the guess");
+    }
+
+    #[tokio::test]
+    async fn a_known_asymmetric_model_tags_stored_text_passage_and_searches_query() {
+        let mock = Mock { dims: 4, ..Default::default() };
+        let base = serve(mock.clone()).await;
+        let d = driver("nvidia/nemotron-3.5-embed-1b", base);
+        assert_eq!(d.dimensions(), 2048);
+        d.embed(&["stored"]).await.unwrap();
+        d.embed_query("search").await.unwrap();
+        let seen = mock.seen.lock().unwrap();
+        assert_eq!(seen[0]["input_type"], "passage");
+        assert_eq!(seen[1]["input_type"], "query");
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_asymmetric_model_is_learnt_from_the_providers_refusal() {
+        let mock = Mock { dims: 3, needs_input_type: true, ..Default::default() };
+        let base = serve(mock.clone()).await;
+        let d = driver("acme/some-new-embedder", base);
+        let v = d.embed_query("q").await.unwrap();
+        assert_eq!(v.len(), 3);
+        assert_eq!(mock.seen.lock().unwrap().len(), 2, "one refusal, one retry");
+        d.embed(&["x"]).await.unwrap();
+        assert_eq!(mock.seen.lock().unwrap().len(), 3, "remembered: no second refusal");
+        assert_eq!(mock.seen.lock().unwrap()[2]["input_type"], "passage");
+    }
+
+    #[tokio::test]
+    async fn any_other_failure_is_returned_not_retried() {
+        #[derive(Clone)]
+        struct Gone;
+        async fn gone() -> (StatusCode, &'static str) {
+            (StatusCode::GONE, "model has reached its end of life")
+        }
+        let app = Router::new().route("/v1/embeddings", post(gone)).with_state(Gone);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let d = driver("nvidia/nemotron-3-embed-1b", format!("http://127.0.0.1:{port}/v1"));
+        match d.embed(&["a"]).await {
+            Err(EmbeddingError::Api { status, message }) => {
+                assert_eq!(status, 410);
+                assert!(message.contains("end of life"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
