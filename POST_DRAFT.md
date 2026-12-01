@@ -6,7 +6,7 @@
 
 **Body:**
 
-T3rnel is an open-source Agent Operating System written in Rust (GPL-3.0). A daemon runs LLM agents with persistent memory, skills, MCP integrations, and tool execution inside a sandbox behind an egress guard — an agent cannot silently reach the network or the filesystem.
+T3rnel is an open-source **agent-first operating system** written in Rust (GPL-3.0). Its purpose is simple: be the OS agents actually run on. Agents control every system natively — filesystem, processes, windows, browsers, services — through four first-class surfaces: MCP tools, code mode (sandboxed programmatic execution), the CLI, and an HTTP/WebSocket/gRPC API. A daemon runs LLM agents with persistent memory, skills, MCP integrations, and tool execution inside a sandbox behind an egress guard — an agent cannot silently reach the network or the filesystem.
 
 The part we're most interested in feedback on is the **App Bridge**: a permission-controlled doorway that lets an agent operate real desktop applications through capability-scoped connectors. Six risk levels (read → write-reversible → write-irreversible → external-effect → financial → system), per-agent grants, approvals, and a hash-chained audit log of every bridged call. Policy lives in the core, not in plugins, so a plugin can't quietly widen what it's allowed to do.
 

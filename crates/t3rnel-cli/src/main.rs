@@ -244,6 +244,32 @@ enum Commands {
         #[arg(long, short)]
         follow: bool,
     },
+    /// Emit an event into the conversations pipeline (routes to Slack etc.).
+    Emit {
+        /// Event kind, e.g. "job.test", "security.alert", "unit.test".
+        kind: String,
+        /// Message title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Message body.
+        #[arg(long)]
+        body: Option<String>,
+        /// Severity: debug|info|warn|error|critical.
+        #[arg(long)]
+        severity: Option<String>,
+        /// Source: "core", "plugin:<id>", "agent:<key>", "telemetry:<unit>".
+        #[arg(long, default_value = "core")]
+        source: String,
+        /// Data class (e.g. internal, financial, personal).
+        #[arg(long)]
+        class: Option<String>,
+        /// Thread key for grouping related messages.
+        #[arg(long)]
+        thread: Option<String>,
+        /// Output the daemon response as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Quick daemon health check.
     Health {
         /// Output as JSON for scripting.
@@ -1203,6 +1229,18 @@ fn main() {
         },
         Some(Commands::Sessions { agent, json }) => cmd_sessions(agent.as_deref(), json),
         Some(Commands::Logs { lines, follow }) => cmd_logs(lines, follow),
+        Some(Commands::Emit {
+            kind,
+            title,
+            body,
+            severity,
+            source,
+            class,
+            thread,
+            json,
+        }) => cmd_emit(
+            &kind, title, body, severity, &source, class, thread, json,
+        ),
         Some(Commands::Health { json }) => cmd_health(json),
         Some(Commands::Auth(sub)) => match sub {
             AuthCommands::HashPassword => cmd_auth_hash_password(),
@@ -6383,6 +6421,70 @@ fn cmd_health(json: bool) {
             std::process::exit(1);
         }
     }
+}
+
+/// `t3rnel emit <kind>` — push an envelope into the conversations pipeline.
+/// This is the one-liner every producer (scripts, timers, plugins via the
+/// daemon, agents) uses to reach Slack/Discord/digests without holding tokens.
+fn cmd_emit(
+    kind: &str,
+    title: Option<String>,
+    body: Option<String>,
+    severity: Option<String>,
+    source: &str,
+    class: Option<String>,
+    thread: Option<String>,
+    json: bool,
+) {
+    let base = match find_daemon() {
+        Some(b) => b,
+        None => {
+            ui::error("Daemon is not running.");
+            ui::hint("Start it with: t3rnel start");
+            std::process::exit(1);
+        }
+    };
+    let source_val = if source.contains(':') {
+        let mut it = source.splitn(2, ':');
+        let t = it.next().unwrap_or("core");
+        let id = it.next().unwrap_or("");
+        serde_json::json!({"type": t, "id": id})
+    } else {
+        serde_json::Value::String(source.to_string())
+    };
+    let mut payload = serde_json::json!({
+        "source": source_val,
+        "kind": kind,
+    });
+    if let Some(t) = title {
+        payload["title"] = serde_json::Value::String(t);
+    }
+    if let Some(b) = body {
+        payload["body"] = serde_json::Value::String(b);
+    }
+    if let Some(s) = severity {
+        payload["severity"] = serde_json::Value::String(s);
+    }
+    if let Some(c) = class {
+        payload["data_class"] = serde_json::Value::String(c);
+    }
+    if let Some(t) = thread {
+        payload["thread_key"] = serde_json::Value::String(t);
+    }
+    let resp = daemon_client()
+        .post(format!("{base}/api/conversations/emit"))
+        .json(&payload)
+        .send();
+    let out = daemon_json(resp);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        return;
+    }
+    if out.get("error").is_some() {
+        ui::error(&format!("Emit failed: {}", out["error"]));
+        std::process::exit(1);
+    }
+    ui::success(&format!("Emitted '{kind}'"));
 }
 
 fn cmd_auth_hash_password() {

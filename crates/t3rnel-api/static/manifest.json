@@ -1,12 +1,16 @@
 {
   "name": "T3rnel Agent OS",
   "short_name": "T3rnel",
-  "description": "Open-source Agent Operating System",
+  "description": "T3rnel Agent OS — the agent-first operating system: agents control every system natively via MCP, code mode, CLI and API.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0a0a0f",
   "theme_color": "#6366f1",
   "icons": [
-    {"src": "/logo.png", "sizes": "128x128", "type": "image/png"}
+    {
+      "src": "/logo.png",
+      "sizes": "128x128",
+      "type": "image/png"
+    }
   ]
 }

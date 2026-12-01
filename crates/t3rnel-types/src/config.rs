@@ -2353,6 +2353,29 @@ pub struct ConversationsConfig {
     /// `sys-approvals` (`system.approvals` desired channel).
     #[serde(default)]
     pub approvals_channel: Option<String>,
+    /// Lazy `agent-<slug>` channel policy (comms spec §5.7/§16 step 7):
+    /// agents active within `channel_min_activity_days` get a private
+    /// `agent-<slug>` channel at reconcile time; terminated agents are
+    /// skipped via their `.terminated` tombstone / registry state.
+    #[serde(default)]
+    pub agents: AgentChannelPolicy,
+}
+
+/// `[conversations.agents]` — lazy per-agent channel provisioning.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentChannelPolicy {
+    /// Agents whose `last_active` is within this many days get an
+    /// `agent-<slug>` channel. 0 disables lazy provisioning.
+    pub channel_min_activity_days: u32,
+}
+
+impl Default for AgentChannelPolicy {
+    fn default() -> Self {
+        Self {
+            channel_min_activity_days: 7,
+        }
+    }
 }
 
 fn default_guest_policy() -> String {
@@ -2369,6 +2392,7 @@ impl Default for ConversationsConfig {
             destinations: HashMap::new(),
             channels: HashMap::new(),
             approvals_channel: None,
+            agents: AgentChannelPolicy::default(),
         }
     }
 }

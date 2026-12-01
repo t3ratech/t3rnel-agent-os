@@ -1332,6 +1332,13 @@ pub async fn build_router(
     // /api/conversations/emit|outbox|audit|reconcile
     // ------------------------------------------------------------------
     if let Some(core_state) = crate::conversations_core::build_conversations_core(&kernel) {
+        // Plugins' notify.send calls fan out as `plugin.notify` envelopes
+        // through the same pipeline (comms spec §9 comms.notify.send).
+        if let Some(dispatch) = &state.plugin_dispatch {
+            dispatch.attach_comms_emit(Arc::new(
+                crate::conversations_core::PluginCommsEmit::new(core_state.service.clone()),
+            ));
+        }
         // Periodic outbox flush + digest drain on a 30s tick.
         let flush_service = core_state.service.clone();
         tokio::spawn(async move {

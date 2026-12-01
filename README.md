@@ -1,9 +1,15 @@
 # T3rnel Agent OS
 
-T3rnel is an open-source Agent Operating System written in Rust. It runs
-LLM-driven agents with memory, skills, sandboxed tool execution, MCP
-integrations, and a permission-controlled **App Bridge** for letting agents
-operate desktop applications through capability-scoped connectors.
+T3rnel is an open-source **agent-first operating system** written in Rust.
+Its purpose is to be the OS agents actually run on: an environment where
+agents control every system natively — filesystem, processes, windows,
+browsers and services — through four first-class surfaces: **MCP tools** for
+tool-calling clients, **code mode** for sandboxed programmatic execution,
+the **CLI** for scripts and operators, and an **HTTP/WebSocket/gRPC API**
+for everything else. On top of that control plane it runs LLM-driven agents
+with memory, skills, sandboxed tool execution, MCP integrations, and a
+permission-controlled **App Bridge** for letting agents operate desktop
+applications through capability-scoped connectors.
 
 ## Workspace layout
 

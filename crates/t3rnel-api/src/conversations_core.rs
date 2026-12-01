@@ -304,7 +304,7 @@ pub async fn audit(
 pub async fn reconcile(
     State(state): State<ConversationsCoreState>,
 ) -> impl IntoResponse {
-    let desired: Vec<t3rnel_types::config::DesiredChannel> = state
+    let mut desired: Vec<t3rnel_types::config::DesiredChannel> = state
         .kernel
         .config
         .conversations
@@ -318,6 +318,83 @@ pub async fn reconcile(
             d
         })
         .collect();
+
+    // Lazy agent channels (comms spec §5.7/§16 step 7): an agent gets a
+    // private `agent-<slug>` channel once it has EVER done real work —
+    // i.e. has at least one row in `usage_events`. Registry `last_active`
+    // is useless here: it is reset to boot time for every restored agent,
+    // so it would provision channels for registered shells that never ran.
+    // Terminated agents are skipped (`.terminated` tombstone → registry
+    // state). `channel_min_activity_days` > 0 enables the feature.
+    let min_days = state.kernel.config.conversations.agents.channel_min_activity_days;
+    if min_days > 0 {
+        let worked: std::collections::HashSet<String> = {
+            let db = state
+                .kernel
+                .config
+                .home_dir
+                .join("data")
+                .join("t3rnel.db");
+            rusqlite::Connection::open_with_flags(
+                &db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .ok()
+            .and_then(|c| {
+                c.prepare("SELECT DISTINCT agent_id FROM usage_events")
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map([], |r| r.get::<_, String>(0))
+                            .ok()
+                            .map(|rows| {
+                                rows.flatten().collect::<std::collections::HashSet<String>>()
+                            })
+                    })
+            })
+            .unwrap_or_default()
+        };
+        let owner_ids: Vec<String> = state
+            .kernel
+            .config
+            .conversations
+            .operators
+            .get("slack")
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut existing: std::collections::HashSet<String> =
+            desired.iter().map(|d| d.name.clone()).collect();
+        for entry in state.kernel.registry.list() {
+            if entry.state == t3rnel_types::agent::AgentState::Terminated
+                || !worked.contains(&entry.id.0.to_string())
+            {
+                continue;
+            }
+            let slug = entry
+                .name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            if slug.is_empty() || existing.contains(&format!("agent-{slug}")) {
+                continue;
+            }
+            existing.insert(format!("agent-{slug}"));
+            desired.push(t3rnel_types::config::DesiredChannel {
+                spec_key: Some(format!("agent.{slug}")),
+                name: format!("agent-{slug}"),
+                kind: "channel".to_string(),
+                visibility: t3rnel_types::config::ChannelVisibility::Private,
+                purpose: format!("Agent {} activity", entry.name),
+                auto_join: true,
+                namespace: None,
+                members: owner_ids.clone(),
+            });
+        }
+    }
     let mut results = Vec::new();
 
     if let Some(dir) = build_slack_directory(&state.kernel).await {
@@ -344,6 +421,51 @@ pub async fn reconcile(
     }
 
     Json(serde_json::json!({ "desired": desired.len(), "results": results }))
+}
+
+/// [`t3rnel_runtime::plugin_grpc::CommsEmitPort`] over the envelope
+/// pipeline — lets a plugin's `notify.send` reach Slack/digests through
+/// routes. The plugin picks neither destination nor identity (comms §9).
+pub struct PluginCommsEmit {
+    service: Arc<ConversationsService>,
+}
+
+impl PluginCommsEmit {
+    pub fn new(service: Arc<ConversationsService>) -> Self {
+        Self { service }
+    }
+}
+
+#[async_trait::async_trait]
+impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
+    async fn emit_notice(
+        &self,
+        plugin_id: &str,
+        level: &str,
+        title: &str,
+        body: &str,
+        link: &str,
+    ) {
+        let severity = match level {
+            "warning" => Severity::Warn,
+            // action-required is the plugin asking the operator to do
+            // something — escalate so it also lands in #sys-alerts.
+            "action-required" | "action_required" => Severity::Error,
+            _ => Severity::Info,
+        };
+        let mut env = Envelope::new(Source::Plugin(plugin_id.to_string()), "plugin.notify");
+        env.severity = severity;
+        env.title = title.chars().take(120).collect();
+        env.body = body.chars().take(3500).collect();
+        env.data_class = DataClass::PluginPrivate;
+        if !link.trim().is_empty() {
+            env.links.push(Link {
+                label: "open".to_string(),
+                url: link.trim().chars().take(500).collect(),
+            });
+        }
+        self.service.emit(env).await;
+    }
 }
 
 /// Build the axum router. Mounted with the same middleware stack as the

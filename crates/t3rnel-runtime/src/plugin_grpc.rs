@@ -129,6 +129,8 @@ fn storage_err(e: StorageError) -> Status {
 /// Host-side state for one connected plugin: the composed [`PluginHost`]
 /// plus the service registries that are not borrowed from storage.
 struct PluginRuntime {
+    /// Signed plugin id (e.g. "org.t3rnel.social") — used for envelope source.
+    plugin_id: String,
     host: PluginHost,
     /// Host services the signed manifest declared; gated services check it.
     host_services: std::collections::BTreeSet<String>,
@@ -243,6 +245,23 @@ pub trait ConversationsPort: Send + Sync {
 /// Longest message a plugin may send in one call.
 const MAX_CONVERSATION_TEXT: usize = 4000;
 
+/// Port into the conversations core's envelope pipeline (comms spec §9
+/// `comms.notify.send`). The host attaches it once the conversations
+/// service exists; plugins never see routes, platforms or tokens.
+#[async_trait::async_trait]
+pub trait CommsEmitPort: Send + Sync {
+    /// Emit an operator-facing notice. `plugin_id` becomes the envelope
+    /// source so routes/audit attribute it correctly.
+    async fn emit_notice(
+        &self,
+        plugin_id: &str,
+        level: &str,
+        title: &str,
+        body: &str,
+        link: &str,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
@@ -267,6 +286,8 @@ struct DispatchInner {
     agents: Option<Arc<dyn AgentDispatcher>>,
     /// Set once by the API layer when the conversation service exists.
     conversations: std::sync::OnceLock<Arc<dyn ConversationsPort>>,
+    /// Set once by the API layer when the conversations-core pipeline exists.
+    comms_emit: std::sync::OnceLock<Arc<dyn CommsEmitPort>>,
 }
 
 impl PluginDispatch {
@@ -284,6 +305,7 @@ impl PluginDispatch {
                 llm: None,
                 agents: None,
                 conversations: std::sync::OnceLock::new(),
+                comms_emit: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -292,6 +314,12 @@ impl PluginDispatch {
     /// conversation service. Callable once, after the dispatch is shared.
     pub fn attach_conversations(&self, port: Arc<dyn ConversationsPort>) {
         let _ = self.inner.conversations.set(port);
+    }
+
+    /// Give plugins that call `notify.send` a path into the conversations
+    /// core envelope pipeline (comms spec §9 `comms.notify.send`).
+    pub fn attach_comms_emit(&self, port: Arc<dyn CommsEmitPort>) {
+        let _ = self.inner.comms_emit.set(port);
     }
 
     /// Owner-granted private upstreams (`KernelConfig::plugin_private_hosts`).
@@ -391,6 +419,7 @@ impl PluginDispatch {
             .map(|p| p.host_services.iter().cloned().collect())
             .unwrap_or_default();
         let rt = Arc::new(PluginRuntime {
+            plugin_id: plugin_id.clone(),
             host,
             host_services,
             routes: RouteRegistry::new(),
@@ -1979,6 +2008,21 @@ impl notify_server::Notify for PluginHostGrpc {
         })
         .to_string();
         svc.enqueue("plugin", &message_ref).map_err(storage_err)?;
+        // Mirror into the conversations-core envelope pipeline so plugin
+        // notices reach Slack/digests through routes (comms spec §9). The
+        // plugin chooses neither destination nor identity; routes decide.
+        if let Some(port) = self.dispatch.inner.comms_emit.get().cloned() {
+            let plugin_id = rt.plugin_id.clone();
+            let (level, title, body, link) = (
+                req.level.clone(),
+                req.title.clone(),
+                req.body.clone(),
+                req.link.clone(),
+            );
+            tokio::spawn(async move {
+                port.emit_notice(&plugin_id, &level, &title, &body, &link).await;
+            });
+        }
         let notice_id = uuid::Uuid::new_v4().to_string();
         Ok(Response::new(NotifyResponse { notice_id }))
     }
