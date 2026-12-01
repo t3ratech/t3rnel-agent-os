@@ -228,6 +228,8 @@ pub enum LifecycleError {
     MissingEntry(String),
     #[error("plugin is bound to a different account/machine (entitlement_account mismatch)")]
     AccountBinding,
+    #[error("plugin signed by a signer that requires account binding, but entitlement_account is missing")]
+    AccountBindingRequired,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +272,10 @@ pub struct InstallReport {
 
 pub struct PluginManager {
     home: PathBuf,
+    /// Signers whose packages must carry a local-install binding. This is
+    /// separate from general signer trust so marketplace release envelopes
+    /// cannot be bypassed by installing the public base artifact directly.
+    account_bound_signers: Vec<String>,
     /// Optional main audit chain — dev-mode lifecycle events are mirrored here
     /// as `PluginLifecycle` entries in addition to the per-plugin audit table.
     audit: Option<Arc<AuditLog>>,
@@ -279,8 +285,31 @@ impl PluginManager {
     pub fn new(home: &Path) -> Self {
         PluginManager {
             home: home.to_path_buf(),
+            account_bound_signers: Vec::new(),
             audit: None,
         }
+    }
+
+    /// Require signed manifests from these trusted signers to bind to this
+    /// local T3rnel installation before install or update.
+    pub fn set_account_bound_signers(&mut self, signers: Vec<String>) {
+        self.account_bound_signers = signers;
+    }
+
+    fn enforce_signer_binding(
+        &self,
+        signer: Option<&str>,
+        manifest: &PluginManifestLite,
+    ) -> Result<(), LifecycleError> {
+        if signer.is_some_and(|key| {
+            self.account_bound_signers
+                .iter()
+                .any(|required| required == key)
+        }) && manifest.entitlement_account.is_none()
+        {
+            return Err(LifecycleError::AccountBindingRequired);
+        }
+        Ok(())
     }
 
     /// Attach the kernel's main audit chain so dev-mode plugin events land in
@@ -505,6 +534,7 @@ impl PluginManager {
             .map_err(|_| LifecycleError::Manifest("manifest.json missing".into()))?;
         let manifest = Self::read_manifest(pkg)?;
         let signer = self.verify_signature(pkg, &manifest_bytes, opts)?;
+        self.enforce_signer_binding(signer.as_deref(), &manifest)?;
         self.check_entitlement(&manifest)?;
         let final_dir = self.install_dir(&manifest.id);
         if final_dir.exists() {
@@ -567,6 +597,7 @@ impl PluginManager {
             .map_err(|_| LifecycleError::Manifest("manifest.json missing".into()))?;
         let manifest = Self::read_manifest(pkg)?;
         let signer = self.verify_signature(pkg, &manifest_bytes, opts)?;
+        self.enforce_signer_binding(signer.as_deref(), &manifest)?;
         self.check_entitlement(&manifest)?;
         let current = self.install_dir(&manifest.id);
         if !current.exists() {
@@ -1521,6 +1552,34 @@ mod tests {
             local_fp
         );
         assert_ne!(local_fp.len(), 32); // hex sha256, not raw key bytes
+    }
+
+    #[test]
+    fn configured_marketplace_signer_requires_binding_for_install_and_update() {
+        let home = tempfile::tempdir().unwrap();
+        let mut mgr = PluginManager::new(home.path());
+        mgr.set_account_bound_signers(vec![signer_hex()]);
+        let src = tempfile::tempdir().unwrap();
+        let opts = trusted();
+
+        let unbound = make_pkg(src.path(), "org.test.unbound", "1.0.0", true);
+        assert!(matches!(
+            mgr.install(&unbound, &opts),
+            Err(LifecycleError::AccountBindingRequired)
+        ));
+        assert!(mgr.list().is_empty());
+
+        // The marketplace signer may not bypass the rule by sending an
+        // unbound manifest through the update endpoint either.
+        mgr.set_account_bound_signers(Vec::new());
+        let installed = make_pkg(src.path(), "org.test.updatebinding", "1.0.0", true);
+        mgr.install(&installed, &opts).unwrap();
+        mgr.set_account_bound_signers(vec![signer_hex()]);
+        let update = make_pkg(src.path(), "org.test.updatebinding", "2.0.0", true);
+        assert!(matches!(
+            mgr.update(&update, &opts),
+            Err(LifecycleError::AccountBindingRequired)
+        ));
     }
 
     #[test]

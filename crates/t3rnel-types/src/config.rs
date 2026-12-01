@@ -1420,11 +1420,16 @@ pub struct KernelConfig {
     #[serde(default)]
     pub skills: HashMap<String, HashMap<String, String>>,
     /// Trusted plugin signer pubkeys (ed25519, hex-encoded 32-byte keys or
-    /// paths to files containing them). When non-empty, only packages signed
-    /// by one of these keys may be installed. Empty = any valid signature is
-    /// accepted (still subject to the revocation list).
+    /// paths to files containing them). Only packages signed by one of these
+    /// keys may be installed. Empty trusts no signed package.
     #[serde(default)]
     pub plugin_trusted_signers: Vec<String>,
+    /// Subset of trusted signer keys (or key-file paths) whose signed plugin
+    /// manifests must bind to this local T3rnel installation. Marketplace
+    /// release signers belong here so the public base artifact cannot be
+    /// installed without a personalized signed install envelope.
+    #[serde(default)]
+    pub plugin_account_bound_signers: Vec<String>,
     /// Plugin development mode. When true, the plugin lifecycle accepts
     /// UNSIGNED packages and every install/update emits a loud warning —
     /// this is NEVER safe for production. Default: false.
@@ -1723,6 +1728,7 @@ impl Default for KernelConfig {
             heartbeat: HeartbeatSettings::default(),
             skills: HashMap::new(),
             plugin_trusted_signers: Vec::new(),
+            plugin_account_bound_signers: Vec::new(),
             plugin_dev_mode: false,
             plugin_private_hosts: Default::default(),
         }
@@ -1848,6 +1854,10 @@ impl std::fmt::Debug for KernelConfig {
             .field(
                 "plugin_trusted_signers",
                 &format!("{} signer(s)", self.plugin_trusted_signers.len()),
+            )
+            .field(
+                "plugin_account_bound_signers",
+                &format!("{} signer(s)", self.plugin_account_bound_signers.len()),
             )
             .field("plugin_dev_mode", &self.plugin_dev_mode)
             .finish()
@@ -4234,6 +4244,7 @@ mod tests {
         let config = KernelConfig::default();
         assert!(!config.plugin_dev_mode);
         assert!(config.plugin_trusted_signers.is_empty());
+        assert!(config.plugin_account_bound_signers.is_empty());
     }
 
     #[test]
@@ -4241,6 +4252,7 @@ mod tests {
         let toml = r#"
 plugin_dev_mode = true
 plugin_trusted_signers = ["deadbeef", "/path/to/signer.pub"]
+plugin_account_bound_signers = ["/path/to/marketplace-signer.pub"]
 "#;
         let config: KernelConfig = toml::from_str(toml).unwrap();
         assert!(config.plugin_dev_mode);
@@ -4248,10 +4260,15 @@ plugin_trusted_signers = ["deadbeef", "/path/to/signer.pub"]
             config.plugin_trusted_signers,
             vec!["deadbeef".to_string(), "/path/to/signer.pub".to_string()]
         );
+        assert_eq!(
+            config.plugin_account_bound_signers,
+            vec!["/path/to/marketplace-signer.pub"]
+        );
         // Omitted fields fall back to safe defaults.
         let bare: KernelConfig = toml::from_str("").unwrap();
         assert!(!bare.plugin_dev_mode);
         assert!(bare.plugin_trusted_signers.is_empty());
+        assert!(bare.plugin_account_bound_signers.is_empty());
     }
 
     #[test]

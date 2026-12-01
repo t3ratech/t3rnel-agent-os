@@ -268,9 +268,10 @@ pub fn build_reload_plan(old: &KernelConfig, new: &KernelConfig) -> ReloadPlan {
     // needed for dev_mode / trusted signers to take effect.
     if old.plugin_dev_mode != new.plugin_dev_mode
         || old.plugin_trusted_signers != new.plugin_trusted_signers
+        || old.plugin_account_bound_signers != new.plugin_account_bound_signers
     {
         plan.noop_changes.push(
-            "plugin_dev_mode / plugin_trusted_signers changed (takes effect on daemon restart)"
+            "plugin_dev_mode / plugin signer policies changed (takes effect on daemon restart)"
                 .to_string(),
         );
     }

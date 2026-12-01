@@ -1143,6 +1143,9 @@ pub async fn build_router(
     }
     let mut plugin_mgr =
         t3rnel_runtime::plugin_lifecycle::PluginManager::new(&kernel.config.home_dir);
+    plugin_mgr.set_account_bound_signers(resolve_plugin_trusted_signers(
+        &kernel.config.plugin_account_bound_signers,
+    ));
     plugin_mgr.set_audit_log(kernel.audit_log.clone());
     let plugin_opts = t3rnel_runtime::plugin_lifecycle::InstallOptions {
         require_signature: !kernel.config.plugin_dev_mode,

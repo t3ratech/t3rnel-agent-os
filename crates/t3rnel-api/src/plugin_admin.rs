@@ -55,7 +55,7 @@ fn lifecycle_status(e: &LifecycleError) -> StatusCode {
     match e {
         LifecycleError::Manifest(_) | LifecycleError::MissingEntry(_) => StatusCode::BAD_REQUEST,
         LifecycleError::Signature(_) | LifecycleError::Revoked(_) => StatusCode::FORBIDDEN,
-        LifecycleError::AccountBinding => StatusCode::FORBIDDEN,
+        LifecycleError::AccountBinding | LifecycleError::AccountBindingRequired => StatusCode::FORBIDDEN,
         LifecycleError::Quarantined(_, _) => StatusCode::TOO_MANY_REQUESTS,
         LifecycleError::NoPrevious => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -752,6 +752,14 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt as _;
+
+    #[test]
+    fn missing_marketplace_account_binding_is_forbidden() {
+        assert_eq!(
+            lifecycle_status(&LifecycleError::AccountBindingRequired),
+            StatusCode::FORBIDDEN
+        );
+    }
 
     fn test_router() -> (Router, tempfile::TempDir) {
         let home = tempfile::tempdir().unwrap();

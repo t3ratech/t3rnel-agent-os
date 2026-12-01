@@ -9,8 +9,9 @@ and the precise roles/metadata still needed before public plugin distribution.
 | Piece | Where | What it proves |
 |---|---|---|
 | ed25519 package signing | `plugin_sign.rs`, `plugin_lifecycle.rs` | A package's `manifest.json` + payload files are covered by one signature; `files` map binds every payload file by SHA-256 |
-| Signer verification at install | `plugin_lifecycle.rs` (`trusted_keys`, `dev_mode`) | Install/update refuses unknown signers unless `plugin_dev_mode` |
+| Signer verification at install | `plugin_lifecycle.rs` (`trusted_keys`, `dev_mode`) | Install/update refuses unknown signers; production config must list allowed keys |
 | Per-account entitlement | `PluginManifestLite.entitlement_account` | Signed manifest can pin installs to one machine's account fingerprint |
+| Per-signer binding requirement | `plugin_account_bound_signers` + `PluginManager` | A configured release signer cannot install or update an unbound package |
 | Tamper-evident audit | plugin audit table + Merkle chain (`plugin.dev_mode.*` events) | Install/update/rollback events are recorded |
 | Dev signer | `plugin_dev.rs` | Local key for development packages |
 
@@ -85,7 +86,9 @@ existing `manifest_digest` so install-time verification chains:
 ## Non-goals for now
 
 - No TUF metadata signing inside this repo yet (needs the roles above).
-- `plugin_trusted_signers` stays the dev-mode mechanism; production installs
-   must fail closed until TUF lands.
+- `plugin_trusted_signers` is the local signer allowlist; empty trusts no
+  signed package. Production marketplace signers must also appear in
+  `plugin_account_bound_signers`. TUF remains necessary for metadata freshness,
+  rollback protection and root-key rotation.
 - WASM/plugin sandbox crypto is unrelated — this doc covers *distribution*
   trust only.
