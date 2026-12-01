@@ -236,8 +236,18 @@ fn handle_message(backend: &McpBackend, msg: &Value) -> Option<Value> {
 
     match method {
         "initialize" => {
+            // Negotiate the protocol: echo the client's version when it is one we
+            // implement, cap at the newest we support, floor at 2024-11-05.
+            let requested = msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05");
+            let protocol_version = if requested >= "2025-06-18" {
+                "2025-06-18"
+            } else if requested >= "2024-11-05" {
+                requested
+            } else {
+                "2024-11-05"
+            };
             let result = json!({
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": protocol_version,
                 "capabilities": {
                     "tools": {}
                 },
@@ -274,6 +284,16 @@ fn handle_message(backend: &McpBackend, msg: &Value) -> Option<Value> {
                                 }
                             },
                             "required": ["message"]
+                        },
+                        // Sending a message runs the agent (LLM call, possible tool
+                        // use): a side effect, not a read, and it reaches the
+                        // network — so not read-only, not destructive, not
+                        // idempotent, and open-world.
+                        "annotations": {
+                            "readOnlyHint": false,
+                            "destructiveHint": false,
+                            "idempotentHint": false,
+                            "openWorldHint": true
                         }
                     })
                 })

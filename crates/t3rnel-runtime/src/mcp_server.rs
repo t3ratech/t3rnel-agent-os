@@ -9,8 +9,33 @@
 use serde_json::json;
 use t3rnel_types::tool::ToolDefinition;
 
-/// MCP protocol version supported by this server.
+/// MCP protocol version floor this server answers with.
 const PROTOCOL_VERSION: &str = "2024-11-05";
+/// Newest MCP revision this server implements; `initialize` negotiates up to it.
+const MAX_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Conservative tool hints derived from the tool name. `ToolDefinition` carries
+/// no annotation field, so the hints are inferred: read verbs are read-only and
+/// idempotent, destructive verbs are flagged, and anything that can reach the
+/// network is marked open-world. Unknown names get the safe middle ground.
+fn tool_annotations(name: &str) -> serde_json::Value {
+    let lower = name.to_ascii_lowercase();
+    let read_only = ["read", "get", "list", "search", "fetch", "find", "query", "status", "health", "describe", "show", "view"]
+        .iter()
+        .any(|v| lower.contains(v));
+    let destructive = ["delete", "remove", "drop", "write", "send", "pay", "charge", "transfer", "execute", "run", "submit", "create", "update", "set", "post", "put", "patch", "kill", "stop", "close", "open", "navigate", "click", "type", "fill", "screenshot", "record"]
+        .iter()
+        .any(|v| lower.contains(v));
+    let open_world = ["web", "http", "fetch", "search", "browse", "url", "net", "api", "remote", "download", "upload"]
+        .iter()
+        .any(|v| lower.contains(v));
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": !read_only && destructive,
+        "idempotentHint": read_only || lower.starts_with("get") || lower.starts_with("list") || lower.starts_with("search"),
+        "openWorldHint": open_world || !read_only,
+    })
+}
 
 /// Handle an incoming MCP JSON-RPC request and return a response.
 ///
@@ -24,19 +49,31 @@ pub async fn handle_mcp_request(
     let id = request.get("id").cloned();
 
     match method {
-        "initialize" => make_response(
-            id,
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "t3rnel",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        ),
+        "initialize" => {
+            // Negotiate the protocol: echo the client's version when it is one we
+            // implement, cap at the newest we support, floor at 2024-11-05.
+            let requested = request["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION);
+            let protocol_version = if requested >= MAX_PROTOCOL_VERSION {
+                MAX_PROTOCOL_VERSION
+            } else if requested >= PROTOCOL_VERSION {
+                requested
+            } else {
+                PROTOCOL_VERSION
+            };
+            make_response(
+                id,
+                json!({
+                    "protocolVersion": protocol_version,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "t3rnel",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+        }
         "notifications/initialized" => {
             // Notification — no response needed
             json!(null)
@@ -49,6 +86,7 @@ pub async fn handle_mcp_request(
                         "name": t.name,
                         "description": t.description,
                         "inputSchema": t.input_schema,
+                        "annotations": tool_annotations(&t.name),
                     })
                 })
                 .collect();
