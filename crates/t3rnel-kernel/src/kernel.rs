@@ -2014,14 +2014,14 @@ impl T3rnelKernel {
         {
             let audit_log_initial = Arc::clone(&kernel.audit_log);
             for (hand_id, toml_content, _skill) in t3rnel_hands::bundled::bundled_hands() {
-                use sha2::{Digest, Sha256};
-                let mut hasher = Sha256::new();
+                use sha2::{Digest, Sha512};
+                let mut hasher = Sha512::new();
                 hasher.update(toml_content.as_bytes());
                 let hash = hex::encode(hasher.finalize());
                 audit_log_initial.record(
                     "kernel",
                     t3rnel_runtime::audit::AuditAction::ConfigChange,
-                    format!("HAND.toml load hand={hand_id} sha256={hash}"),
+                    format!("HAND.toml load hand={hand_id} sha512={hash}"),
                     "ok",
                 );
             }
@@ -2033,7 +2033,7 @@ impl T3rnelKernel {
                     audit_log_for_cb.record(
                         "kernel",
                         t3rnel_runtime::audit::AuditAction::ConfigChange,
-                        format!("HAND.toml reload hand={hand_id} sha256={hash}"),
+                        format!("HAND.toml reload hand={hand_id} sha512={hash}"),
                         "ok",
                     );
                 }));
@@ -2768,7 +2768,7 @@ impl T3rnelKernel {
             .unwrap_or_default()
     }
 
-    /// Verify a signed manifest envelope (Ed25519 + SHA-256).
+    /// Verify a signed manifest envelope (Ed25519 + SHA-512).
     ///
     /// Call this before `spawn_agent` when a `SignedManifest` JSON is provided
     /// alongside the TOML. Returns the verified manifest TOML string on success.
@@ -2784,7 +2784,7 @@ impl T3rnelKernel {
                 "Manifest signature verification failed: {e}"
             )))
         })?;
-        info!(signer = %signed.signer_id, hash = %signed.content_hash, "Signed manifest verified");
+        info!(signer = %signed.signer_id, hash = %signed.content_sha512, "Signed manifest verified");
         Ok(signed.manifest)
     }
 
@@ -8865,8 +8865,8 @@ impl KernelHandle for T3rnelKernel {
         parent_id: Option<&str>,
     ) -> Result<(String, String), String> {
         // Verify manifest integrity if a signed manifest hash is present
-        let content_hash = t3rnel_types::manifest_signing::hash_manifest(manifest_toml);
-        tracing::debug!(hash = %content_hash, "Manifest SHA-256 computed for integrity tracking");
+        let content_hash = t3rnel_types::manifest_signing::sha512_manifest(manifest_toml);
+        tracing::debug!(hash = %content_hash, "Manifest SHA-512 computed for integrity tracking");
 
         let manifest: AgentManifest =
             toml::from_str(manifest_toml).map_err(|e| format!("Invalid manifest: {e}"))?;

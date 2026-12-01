@@ -7,7 +7,7 @@ use crate::{
 };
 use dashmap::DashMap;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use t3rnel_types::agent::AgentId;
@@ -16,15 +16,15 @@ use uuid::Uuid;
 
 /// Callback signature invoked on every successful hand load / reload.
 ///
-/// Arguments: `(hand_id, sha256_hex_of_hand_toml)`. The kernel wires this
+/// Arguments: `(hand_id, sha512_hex_of_hand_toml)`. The kernel wires this
 /// into the Merkle audit chain so reload events leave a tamper-evident
 /// record (issue #1172). The callback must be cheap and non-blocking; it
 /// runs inline on the loader thread.
 pub type HandAuditCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// Compute the SHA-256 hex digest of raw HAND.toml content.
-fn hand_toml_sha256(toml_content: &str) -> String {
-    let mut hasher = Sha256::new();
+/// Compute the SHA-512 hex digest of raw HAND.toml content.
+fn hand_toml_sha512(toml_content: &str) -> String {
+    let mut hasher = Sha512::new();
     hasher.update(toml_content.as_bytes());
     hex::encode(hasher.finalize())
 }
@@ -59,7 +59,7 @@ pub struct HandRegistry {
     /// Active hand instances, keyed by instance UUID.
     instances: DashMap<Uuid, HandInstance>,
     /// Optional callback invoked on every successful HAND.toml load with
-    /// the computed SHA-256 of the file content. Wired by the kernel into
+    /// the computed SHA-512 of the file content. Wired by the kernel into
     /// the Merkle audit chain (issue #1172).
     audit_callback: RwLock<Option<HandAuditCallback>>,
 }
@@ -75,7 +75,7 @@ impl HandRegistry {
     }
 
     /// Install a callback invoked on every successful HAND.toml load /
-    /// reload with the file's SHA-256. The kernel wires this to
+    /// reload with the file's SHA-512. The kernel wires this to
     /// `AuditLog::record(AuditAction::ConfigChange, ...)` so reload events
     /// leave a tamper-evident audit record (issue #1172).
     pub fn set_audit_callback(&self, callback: HandAuditCallback) {
@@ -86,11 +86,11 @@ impl HandRegistry {
         *guard = Some(callback);
     }
 
-    /// Compute SHA-256 of the given HAND.toml content and invoke the audit
+    /// Compute SHA-512 of the given HAND.toml content and invoke the audit
     /// callback if one is registered. Returns the hex digest for callers
     /// that want to log or compare it.
     fn emit_hand_loaded_audit(&self, hand_id: &str, toml_content: &str) -> String {
-        let hash = hand_toml_sha256(toml_content);
+        let hash = hand_toml_sha512(toml_content);
         let guard = self
             .audit_callback
             .read()
@@ -162,7 +162,7 @@ impl HandRegistry {
             match bundled::parse_bundled(id, toml_content, skill_content) {
                 Ok(def) => {
                     let hash = self.emit_hand_loaded_audit(&def.id, toml_content);
-                    info!(hand = %def.id, name = %def.name, sha256 = %hash, "Loaded bundled hand");
+                    info!(hand = %def.id, name = %def.name, sha512 = %hash, "Loaded bundled hand");
                     self.definitions.insert(def.id.clone(), def);
                     count += 1;
                 }
@@ -224,7 +224,7 @@ impl HandRegistry {
                 Ok(def) => {
                     let hand_id = def.id.clone();
                     let hash = self.emit_hand_loaded_audit(&hand_id, &contents);
-                    info!(hand = %hand_id, path = %path.display(), sha256 = %hash, "Loaded workspace hand");
+                    info!(hand = %hand_id, path = %path.display(), sha512 = %hash, "Loaded workspace hand");
                     self.definitions.insert(hand_id, def);
                     count += 1;
                 }
@@ -256,7 +256,7 @@ impl HandRegistry {
         }
 
         let hash = self.emit_hand_loaded_audit(&def.id, &toml_content);
-        info!(hand = %def.id, name = %def.name, path = %path.display(), sha256 = %hash, "Installed hand from path");
+        info!(hand = %def.id, name = %def.name, path = %path.display(), sha512 = %hash, "Installed hand from path");
         self.definitions.insert(def.id.clone(), def.clone());
 
         // Persist the hand to the user's data dir so it survives daemon
@@ -304,7 +304,7 @@ impl HandRegistry {
         }
 
         let hash = self.emit_hand_loaded_audit(&def.id, toml_content);
-        info!(hand = %def.id, name = %def.name, sha256 = %hash, "Installed hand from content");
+        info!(hand = %def.id, name = %def.name, sha512 = %hash, "Installed hand from content");
         self.definitions.insert(def.id.clone(), def.clone());
         Ok(def)
     }
@@ -323,7 +323,7 @@ impl HandRegistry {
         let existed = self.definitions.contains_key(&def.id);
         let verb = if existed { "Updated" } else { "Installed" };
         let hash = self.emit_hand_loaded_audit(&def.id, toml_content);
-        info!(hand = %def.id, name = %def.name, sha256 = %hash, "{verb} hand from content");
+        info!(hand = %def.id, name = %def.name, sha512 = %hash, "{verb} hand from content");
         self.definitions.insert(def.id.clone(), def.clone());
         Ok(def)
     }
@@ -1202,7 +1202,7 @@ metrics = []
         assert!(matches!(err, HandError::AlreadyActive(_)));
     }
 
-    /// Issue #1172: HAND.toml SHA-256 must be emitted to the audit
+    /// Issue #1172: HAND.toml SHA-512 must be emitted to the audit
     /// callback on every successful load / reload.
     #[test]
     fn audit_callback_records_hand_toml_hash_on_load() {
@@ -1233,7 +1233,7 @@ system_prompt = "audit."
         // Precompute the expected hash so the test fails loudly if the
         // registry ever changes how it digests the TOML content.
         let expected_hash = {
-            let mut h = Sha256::new();
+            let mut h = Sha512::new();
             h.update(toml_str.as_bytes());
             hex::encode(h.finalize())
         };
@@ -1250,9 +1250,9 @@ system_prompt = "audit."
         assert_eq!(events[0].0, "audit-hand", "hand id propagated to callback");
         assert_eq!(
             events[0].1, expected_hash,
-            "callback received SHA-256 of the HAND.toml content"
+            "callback received SHA-512 of the HAND.toml content"
         );
-        assert_eq!(events[0].1.len(), 64, "SHA-256 hex is 64 chars");
+        assert_eq!(events[0].1.len(), 64, "SHA-512 hex is 64 chars");
     }
 
     /// Issue #1172: reloading the same HAND.toml via upsert must emit a
@@ -1306,7 +1306,7 @@ system_prompt = "v2 — schedule changed."
         assert_eq!(events[1].0, "reload-hand");
         assert_ne!(
             events[0].1, events[1].1,
-            "different HAND.toml content must yield different SHA-256"
+            "different HAND.toml content must yield different SHA-512"
         );
     }
 

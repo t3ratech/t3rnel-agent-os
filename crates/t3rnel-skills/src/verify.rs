@@ -1,7 +1,7 @@
-//! Skill verification — SHA256 checksum validation and security scanning.
+//! Skill verification — SHA-512 checksum validation and security scanning.
 
 use crate::{SkillManifest, SkillRuntime};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use t3rnel_types::manifest_signing::SignedManifest;
 
 /// A security warning about a skill.
@@ -28,19 +28,17 @@ pub enum WarningSeverity {
 pub struct SkillVerifier;
 
 impl SkillVerifier {
-    /// Compute the SHA256 hash of data and return it as a hex string.
-    pub fn sha256_hex(data: &[u8]) -> String {
-        let mut hasher = Sha256::new();
+    /// Compute the SHA-512 digest of data and return it as a hex string.
+    pub fn sha512_hex(data: &[u8]) -> String {
+        let mut hasher = Sha512::new();
         hasher.update(data);
         hex::encode(hasher.finalize())
     }
 
-    /// Verify that data matches an expected SHA256 hex digest.
-    pub fn verify_checksum(data: &[u8], expected_sha256: &str) -> bool {
-        let actual = Self::sha256_hex(data);
-        // Constant-time comparison would be ideal, but for integrity checks
-        // (not auth) this is fine.
-        actual == expected_sha256.to_lowercase()
+    /// Verify that data matches an expected SHA-512 hex digest.
+    pub fn verify_sha512(data: &[u8], expected_sha512: &str) -> bool {
+        let actual = Self::sha512_hex(data);
+        actual == expected_sha512.to_lowercase()
     }
 
     /// Verify a signed skill manifest envelope against trusted signer IDs.
@@ -203,34 +201,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sha256_hex() {
-        let hash = SkillVerifier::sha256_hex(b"hello world");
+    fn test_sha512_hex() {
+        let hash = SkillVerifier::sha512_hex(b"hello world");
         assert_eq!(
             hash,
-            "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+            "309ecc489c12d6eb4cc40f50c902f2b4d0ed77ee511a7c7a9bcd3ca86d4cd86f\
+             989dd35bc5ff499670da34255b45b0cfd830e81f605dcf7dc5542e93ae9cd76f"
         );
     }
 
     #[test]
-    fn test_verify_checksum_valid() {
+    fn test_verify_sha512_valid() {
         let data = b"test data";
-        let hash = SkillVerifier::sha256_hex(data);
-        assert!(SkillVerifier::verify_checksum(data, &hash));
+        let hash = SkillVerifier::sha512_hex(data);
+        assert!(SkillVerifier::verify_sha512(data, &hash));
     }
 
     #[test]
-    fn test_verify_checksum_invalid() {
-        assert!(!SkillVerifier::verify_checksum(
+    fn test_verify_sha512_invalid() {
+        assert!(!SkillVerifier::verify_sha512(
             b"test data",
-            "0000000000000000000000000000000000000000000000000000000000000000"
+            &"0".repeat(128)
         ));
     }
 
     #[test]
-    fn test_verify_checksum_case_insensitive() {
+    fn test_verify_sha512_case_insensitive() {
         let data = b"hello";
-        let hash = SkillVerifier::sha256_hex(data).to_uppercase();
-        assert!(SkillVerifier::verify_checksum(data, &hash));
+        let hash = SkillVerifier::sha512_hex(data).to_uppercase();
+        assert!(SkillVerifier::verify_sha512(data, &hash));
     }
 
     #[test]

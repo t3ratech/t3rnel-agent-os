@@ -7,7 +7,7 @@
 //! and provenance before loading.
 //!
 //! The signing scheme:
-//! 1. Compute SHA-256 of the manifest content.
+//! 1. Compute SHA-512 of the manifest content.
 //! 2. Sign the hash with Ed25519 (via `ed25519-dalek`).
 //! 3. Bundle the signature, public key, and content hash into a
 //!    `SignedManifest` envelope.
@@ -17,7 +17,7 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 /// A signed manifest envelope containing the original manifest text,
 /// its content hash, the Ed25519 signature, and the signer's public key.
@@ -25,9 +25,9 @@ use sha2::{Digest, Sha256};
 pub struct SignedManifest {
     /// The raw manifest content (typically TOML).
     pub manifest: String,
-    /// Hex-encoded SHA-256 hash of `manifest`.
-    pub content_hash: String,
-    /// Ed25519 signature bytes over `content_hash`.
+    /// Hex-encoded SHA-512 hash of `manifest`.
+    pub content_sha512: String,
+    /// Ed25519 signature bytes over `content_sha512`.
     pub signature: Vec<u8>,
     /// The signer's Ed25519 public key bytes (32 bytes).
     pub signer_public_key: Vec<u8>,
@@ -35,9 +35,9 @@ pub struct SignedManifest {
     pub signer_id: String,
 }
 
-/// Computes the hex-encoded SHA-256 hash of a manifest string.
-pub fn hash_manifest(manifest: &str) -> String {
-    let mut hasher = Sha256::new();
+/// Computes the hex-encoded SHA-512 hash of a manifest string.
+pub fn sha512_manifest(manifest: &str) -> String {
+    let mut hasher = Sha512::new();
     hasher.update(manifest.as_bytes());
     hex::encode(hasher.finalize())
 }
@@ -53,13 +53,13 @@ impl SignedManifest {
         signer_id: impl Into<String>,
     ) -> Self {
         let manifest = manifest.into();
-        let content_hash = hash_manifest(&manifest);
-        let signature = signing_key.sign(content_hash.as_bytes());
+        let content_sha512 = sha512_manifest(&manifest);
+        let signature = signing_key.sign(content_sha512.as_bytes());
         let verifying_key = signing_key.verifying_key();
 
         Self {
             manifest,
-            content_hash,
+            content_sha512,
             signature: signature.to_bytes().to_vec(),
             signer_public_key: verifying_key.to_bytes().to_vec(),
             signer_id: signer_id.into(),
@@ -69,17 +69,17 @@ impl SignedManifest {
     /// Verifies the integrity and authenticity of this signed manifest.
     ///
     /// Checks:
-    /// 1. The `content_hash` matches a fresh SHA-256 of `manifest`.
-    /// 2. The `signature` is valid for `content_hash` under `signer_public_key`.
+    /// 1. The `content_sha512` matches a fresh SHA-512 of `manifest`.
+    /// 2. The `signature` is valid for `content_sha512` under `signer_public_key`.
     ///
     /// Returns `Ok(())` on success, or `Err(description)` on failure.
     pub fn verify(&self) -> Result<(), String> {
         // Re-compute the hash and compare.
-        let recomputed = hash_manifest(&self.manifest);
-        if recomputed != self.content_hash {
+        let recomputed = sha512_manifest(&self.manifest);
+        if recomputed != self.content_sha512 {
             return Err(format!(
                 "content hash mismatch: expected {} but manifest hashes to {}",
-                self.content_hash, recomputed
+                self.content_sha512, recomputed
             ));
         }
 
@@ -102,7 +102,7 @@ impl SignedManifest {
 
         // Verify.
         verifying_key
-            .verify(self.content_hash.as_bytes(), &signature)
+            .verify(self.content_sha512.as_bytes(), &signature)
             .map_err(|e| format!("signature verification failed: {}", e))
     }
 }
@@ -126,7 +126,7 @@ network = false
 "#;
 
         let signed = SignedManifest::sign(manifest, &signing_key, "test@t3rnel.dev");
-        assert_eq!(signed.content_hash, hash_manifest(manifest));
+        assert_eq!(signed.content_sha512, sha512_manifest(manifest));
         assert_eq!(signed.signer_id, "test@t3rnel.dev");
         assert!(signed.verify().is_ok());
     }

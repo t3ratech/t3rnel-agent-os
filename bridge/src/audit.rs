@@ -5,10 +5,10 @@
 //! and [`AuditChain::verify_anchored`] checks the chain still contains it.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 /// The `prev` of the first record.
-pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+pub const GENESIS: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,13 +75,13 @@ pub struct AuditChain {
     records: Vec<Record>,
 }
 
-fn field(h: &mut Sha256, bytes: &[u8]) {
+fn field(h: &mut Sha512, bytes: &[u8]) {
     h.update((bytes.len() as u64).to_be_bytes());
     h.update(bytes);
 }
 
 fn digest(r: &Record) -> String {
-    let mut h = Sha256::new();
+    let mut h = Sha512::new();
     field(&mut h, &r.seq.to_be_bytes());
     field(&mut h, &r.at.to_be_bytes());
     field(&mut h, r.agent.as_bytes());
