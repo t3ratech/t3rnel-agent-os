@@ -1326,6 +1326,36 @@ pub async fn build_router(
         .layer(axum::middleware::from_fn(middleware::request_logging));
     let app = app.merge(conv_router);
 
+    // ------------------------------------------------------------------
+    // Conversations core (comms spec §16 step 3): envelope pipeline,
+    // durable outbox, channel ledger, directory reconcile.
+    // /api/conversations/emit|outbox|audit|reconcile
+    // ------------------------------------------------------------------
+    if let Some(core_state) = crate::conversations_core::build_conversations_core(&kernel) {
+        // Periodic outbox flush + digest drain on a 30s tick.
+        let flush_service = core_state.service.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                flush_service.flush_outbox(100).await;
+            }
+        });
+        let core_router = crate::conversations_core::router(core_state)
+            .layer(axum::middleware::from_fn_with_state(
+                auth_state.clone(),
+                middleware::auth,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                gcra_limiter.clone(),
+                rate_limiter::gcra_rate_limit,
+            ))
+            .layer(axum::middleware::from_fn(middleware::security_headers))
+            .layer(axum::middleware::from_fn(middleware::request_logging));
+        let app = app.merge(core_router);
+        return (app, state);
+    }
+
     (app, state)
 }
 

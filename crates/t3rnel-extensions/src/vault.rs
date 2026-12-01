@@ -12,7 +12,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 // sha2 is used only in non-test keyring functions
 #[cfg(not(test))]
-use sha2::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha512};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
@@ -428,7 +428,7 @@ fn decode_master_key(key_b64: &str) -> ExtensionResult<Zeroizing<[u8; 32]>> {
 
 /// Store the master key in the OS keyring.
 fn store_keyring_key(key_b64: &str) -> Result<(), String> {
-    // Use SHA-256 hash of the key as a verification token stored alongside.
+    // Derive the local obfuscation mask with SHA-512.
     // The actual keyring interaction uses platform APIs.
     #[cfg(not(test))]
     {
@@ -444,7 +444,7 @@ fn store_keyring_key(key_b64: &str) -> Result<(), String> {
 
         // Store encrypted with a machine-specific key
         let machine_id = machine_fingerprint();
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha512::new();
         hasher.update(&machine_id);
         hasher.update(KEYRING_SERVICE.as_bytes());
         let mask: Vec<u8> = hasher.finalize().to_vec();
@@ -484,7 +484,7 @@ fn load_keyring_key() -> Result<Zeroizing<String>, String> {
                 .map_err(|e| format!("decode: {e}"))?;
 
         let machine_id = machine_fingerprint();
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha512::new();
         hasher.update(&machine_id);
         hasher.update(KEYRING_SERVICE.as_bytes());
         let mask: Vec<u8> = hasher.finalize().to_vec();
@@ -507,7 +507,7 @@ fn load_keyring_key() -> Result<Zeroizing<String>, String> {
 #[cfg(not(test))]
 fn machine_fingerprint() -> Vec<u8> {
     use sha2::Digest;
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha512::new();
     // Mix in username + hostname for basic machine binding
     if let Ok(user) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
         hasher.update(user.as_bytes());
@@ -515,7 +515,7 @@ fn machine_fingerprint() -> Vec<u8> {
     if let Ok(host) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
         hasher.update(host.as_bytes());
     }
-    hasher.update(b"t3rnel-vault-v1");
+    hasher.update(b"t3rnel-vault-v2");
     hasher.finalize().to_vec()
 }
 

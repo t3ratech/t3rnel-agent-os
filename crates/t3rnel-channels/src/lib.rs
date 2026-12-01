@@ -4,6 +4,7 @@
 //! into unified `ChannelMessage` events for the kernel.
 
 pub mod bridge;
+pub mod directory;
 pub mod discord;
 pub mod email;
 pub mod formatter;
@@ -15,6 +16,7 @@ pub mod rocketchat;
 pub mod router;
 pub mod signal;
 pub mod slack;
+pub mod slack_directory;
 pub mod teams;
 pub mod telegram;
 pub mod twitch;

@@ -6732,7 +6732,7 @@ pub async fn clawhub_skill_code(
 
 /// POST /api/clawhub/install — Install a skill from ClawHub.
 ///
-/// Runs the full security pipeline: SHA256 verification, format detection,
+/// Runs the full security pipeline: SHA-512 artifact fingerprinting, format detection,
 /// manifest security scan, prompt injection scan, and binary dependency check.
 pub async fn clawhub_install(
     State(state): State<Arc<AppState>>,
@@ -9218,7 +9218,7 @@ pub async fn security_status(State(state): State<Arc<AppState>>) -> impl IntoRes
         "monitoring": {
             "audit_trail": {
                 "enabled": true,
-                "algorithm": "SHA-256 Merkle Chain",
+                "algorithm": "SHA-512 Merkle Chain",
                 "entry_count": audit_count
             },
             "taint_tracking": {
@@ -11469,6 +11469,9 @@ fn create_review_approval_if_needed(
                     risk: Some("high".to_string()),
                     ttl_secs: Some(state.kernel.approval_manager.policy().timeout_secs as i64),
                     wa_message_id: None,
+                    requested_by: None,
+                    bound_principal: None,
+                    policy_snapshot_hash: None,
                 },
             );
             let _ = item;
@@ -16365,6 +16368,9 @@ pub async fn create_approval(
         risk: Some("high".to_string()),
         ttl_secs: Some(policy.timeout_secs as i64),
         wa_message_id: None,
+        requested_by: Some(req.agent_id.clone()),
+        bound_principal: None,
+        policy_snapshot_hash: None,
     });
 
     (

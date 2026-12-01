@@ -939,7 +939,7 @@ impl pb::prompts_server::Prompts for PromptsService {
                     .clone()
                     .unwrap_or_else(|| "A".to_string()),
                 version: p.frontmatter.version.clone(),
-                sha256: p.sha256.clone(),
+                sha512: p.sha512.clone(),
                 body: p.body.clone(),
                 model_hints: p.frontmatter.model_hints.clone(),
                 eval_set: p.frontmatter.eval_set.clone(),
@@ -975,7 +975,7 @@ impl pb::prompts_server::Prompts for PromptsService {
                 .clone()
                 .unwrap_or_else(|| "A".to_string()),
             version: prompt.frontmatter.version.clone(),
-            sha256: prompt.sha256.clone(),
+            sha512: prompt.sha512.clone(),
             body: prompt.body.clone(),
             model_hints: prompt.frontmatter.model_hints.clone(),
             eval_set: prompt.frontmatter.eval_set.clone(),

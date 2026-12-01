@@ -14,7 +14,7 @@ use crate::registry::{PeerEntry, PeerRegistry, PeerState};
 use async_trait::async_trait;
 use dashmap::DashMap;
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::Sha512;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, error, info, warn};
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
 
 /// SECURITY: Time-windowed nonce tracker to prevent OFP handshake replay attacks.
 ///
@@ -74,14 +74,14 @@ impl Default for NonceTracker {
     }
 }
 
-/// Generate HMAC-SHA256 signature for message authentication.
+/// Generate HMAC-SHA-512 signature for message authentication.
 fn hmac_sign(secret: &str, data: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+    let mut mac = HmacSha512::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
     mac.update(data);
     hex::encode(mac.finalize().into_bytes())
 }
 
-/// Verify HMAC-SHA256 signature using constant-time comparison.
+/// Verify HMAC-SHA-512 signature using constant-time comparison.
 fn hmac_verify(secret: &str, data: &[u8], signature: &str) -> bool {
     let expected = hmac_sign(secret, data);
     subtle::ConstantTimeEq::ct_eq(expected.as_bytes(), signature.as_bytes()).into()
@@ -116,7 +116,7 @@ pub struct PeerConfig {
     pub node_id: String,
     /// This node's human-readable name.
     pub node_name: String,
-    /// Pre-shared key for HMAC-SHA256 authentication.
+    /// Pre-shared key for HMAC-SHA-512 authentication.
     /// Required — OFP refuses to start without it.
     pub shared_secret: String,
 }
@@ -805,7 +805,7 @@ fn handle_notification(peer_node_id: &str, notif: &WireNotification, registry: &
 
 /// Derive a per-session HMAC key from the shared secret and both handshake nonces.
 ///
-/// `session_key = HMAC-SHA256(shared_secret, our_nonce || their_nonce)`
+/// `session_key = HMAC-SHA-512(shared_secret, our_nonce || their_nonce)`
 ///
 /// This ensures each connection has a unique key even with the same shared secret.
 pub fn derive_session_key(shared_secret: &str, our_nonce: &str, their_nonce: &str) -> String {
@@ -826,7 +826,7 @@ pub async fn write_message(
 
 /// SECURITY: Write a framed message with per-message HMAC appended.
 ///
-/// Format: [4-byte length][JSON body][64-byte hex HMAC]
+/// Format: [4-byte length][JSON body][128-character hex HMAC]
 /// The HMAC covers the JSON body and prevents tampering on authenticated connections.
 pub async fn write_message_authenticated(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
@@ -835,9 +835,9 @@ pub async fn write_message_authenticated(
 ) -> Result<(), WireError> {
     let json_bytes = serde_json::to_vec(msg)?;
     let mac = hmac_sign(session_key, &json_bytes);
-    let mac_bytes = mac.as_bytes(); // 64 hex chars
+    let mac_bytes = mac.as_bytes(); // 128 hex chars
 
-    // Total frame = JSON + 64-byte HMAC
+    // Total frame = JSON + 128-character HMAC
     let total_len = json_bytes.len() + mac_bytes.len();
     let len_bytes = (total_len as u32).to_be_bytes();
 
@@ -878,7 +878,7 @@ pub async fn read_message(
 
 /// SECURITY: Read a framed message and verify per-message HMAC.
 ///
-/// Expected format: [4-byte length][JSON body][64-byte hex HMAC]
+/// Expected format: [4-byte length][JSON body][128-character hex HMAC]
 /// Returns error if HMAC verification fails (tampered or forged message).
 pub async fn read_message_authenticated(
     reader: &mut tokio::net::tcp::OwnedReadHalf,
@@ -901,11 +901,11 @@ pub async fn read_message_authenticated(
         });
     }
 
-    // HMAC is 64 hex chars appended after JSON
-    const HMAC_HEX_LEN: usize = 64;
+    // HMAC is 128 hex chars appended after JSON
+    const HMAC_HEX_LEN: usize = 128;
     let total_len = len as usize;
     if total_len < HMAC_HEX_LEN + 2 {
-        // Minimum: "{}" + 64 HMAC chars
+        // Minimum: "{}" + 128 HMAC chars
         return Err(WireError::HandshakeFailed(
             "Message too short for authenticated frame".into(),
         ));

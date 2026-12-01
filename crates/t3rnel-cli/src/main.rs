@@ -6413,10 +6413,10 @@ fn cmd_security_status(json: bool) {
     let body = daemon_json(client.get(format!("{base}/api/health/detail")).send());
     if json {
         let data = serde_json::json!({
-            "audit_trail": "merkle_hash_chain_sha256",
+            "audit_trail": "merkle_hash_chain_sha512",
             "taint_tracking": "information_flow_labels",
             "wasm_sandbox": "dual_metering_fuel_epoch",
-            "wire_protocol": "ofp_hmac_sha256_mutual_auth",
+            "wire_protocol": "ofp_hmac_sha512_mutual_auth",
             "api_keys": "zeroizing_auto_wipe",
             "manifests": "ed25519_signed",
             "agent_count": body.get("agent_count").and_then(|v| v.as_u64()),
@@ -6429,10 +6429,10 @@ fn cmd_security_status(json: bool) {
     }
     ui::section("Security Status");
     ui::blank();
-    ui::kv("Audit trail", "Merkle hash chain (SHA-256)");
+    ui::kv("Audit trail", "Merkle hash chain (SHA-512)");
     ui::kv("Taint tracking", "Information flow labels");
     ui::kv("WASM sandbox", "Dual metering (fuel + epoch)");
-    ui::kv("Wire protocol", "OFP HMAC-SHA256 mutual auth");
+    ui::kv("Wire protocol", "OFP HMAC-SHA-512 mutual auth");
     ui::kv("API keys", "Zeroizing<String> (auto-wipe on drop)");
     ui::kv("Manifests", "Ed25519 signed");
     if let Some(agents) = body.get("agent_count").and_then(|v| v.as_u64()) {

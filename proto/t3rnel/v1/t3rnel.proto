@@ -326,7 +326,7 @@ message PromptDocument {
   string name = 3;
   string variant = 4;
   string version = 5;
-  string sha256 = 6;
+  string sha512 = 6;
   string body = 7;
   repeated string model_hints = 8;
   string eval_set = 9;

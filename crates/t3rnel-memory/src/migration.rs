@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// Current schema version.
-const SCHEMA_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = 18;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -90,6 +90,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 17 {
         migrate_v17(conn)?;
+    }
+
+    if current_version < 18 {
+        migrate_v18(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -559,9 +563,85 @@ fn migrate_v17(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// Version 18: re-chain the persistent audit ledger with SHA-512.
+fn migrate_v18(conn: &Connection) -> Result<(), rusqlite::Error> {
+    use sha2::{Digest, Sha256, Sha512};
+
+    let transaction = conn.unchecked_transaction()?;
+    let mut statement = transaction.prepare(
+        "SELECT seq, timestamp, agent_id, action, detail, outcome, prev_hash, hash FROM audit_entries ORDER BY seq ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, String>(7)?,
+        ))
+    })?;
+    let mut entries = rows.collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+
+    let mut old_prev = "0".repeat(64);
+    let mut new_prev = "0".repeat(128);
+    for (seq, timestamp, agent, action, detail, outcome, prev_hash, hash) in &mut entries {
+        let seq_text = seq.to_string();
+        let prior_hash = hash.clone();
+        let mut old_digest = Sha256::new();
+        for part in [
+            seq_text.as_bytes(),
+            timestamp.as_bytes(),
+            agent.as_bytes(),
+            action.as_bytes(),
+            detail.as_bytes(),
+            outcome.as_bytes(),
+            prev_hash.as_bytes(),
+        ] {
+            old_digest.update(part);
+        }
+        if *prev_hash != old_prev || hex::encode(old_digest.finalize()) != *hash {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+
+        let mut new_digest = Sha512::new();
+        for part in [
+            seq_text.as_bytes(),
+            timestamp.as_bytes(),
+            agent.as_bytes(),
+            action.as_bytes(),
+            detail.as_bytes(),
+            outcome.as_bytes(),
+            new_prev.as_bytes(),
+        ] {
+            new_digest.update(part);
+        }
+        *prev_hash = new_prev.clone();
+        *hash = hex::encode(new_digest.finalize());
+        old_prev = prior_hash;
+        new_prev = hash.clone();
+    }
+
+    for (seq, _, _, _, _, _, prev_hash, hash) in entries {
+        transaction.execute(
+            "UPDATE audit_entries SET prev_hash = ?1, hash = ?2 WHERE seq = ?3",
+            rusqlite::params![prev_hash, hash, seq],
+        )?;
+    }
+    transaction.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description) VALUES (18, datetime('now'), 'Re-chain persistent audit ledger with SHA-512')",
+        [],
+    )?;
+    transaction.commit()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn test_migration_creates_tables() {
@@ -595,6 +675,43 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
         run_migrations(&conn).unwrap(); // Should not error
+    }
+
+    #[test]
+    fn audit_ledger_migration_rechains_existing_records_with_sha512() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL, description TEXT NOT NULL);
+             CREATE TABLE audit_entries (
+                 seq INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, agent_id TEXT NOT NULL,
+                 action TEXT NOT NULL, detail TEXT NOT NULL, outcome TEXT NOT NULL,
+                 prev_hash TEXT NOT NULL, hash TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        let fields = ["0", "2026-12-01T00:00:00Z", "fixture", "ToolInvoke", "detail", "ok"];
+        let mut old = Sha256::new();
+        for field in fields {
+            old.update(field.as_bytes());
+        }
+        old.update("0".repeat(64).as_bytes());
+        conn.execute(
+            "INSERT INTO audit_entries (seq, timestamp, agent_id, action, detail, outcome, prev_hash, hash) VALUES (0, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![fields[1], fields[2], fields[3], fields[4], fields[5], "0".repeat(64), hex::encode(old.finalize())],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 17).unwrap();
+
+        run_migrations(&conn).unwrap();
+
+        let (prev_hash, hash): (String, String) = conn
+            .query_row("SELECT prev_hash, hash FROM audit_entries WHERE seq = 0", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(prev_hash, "0".repeat(128));
+        assert_eq!(hash.len(), 128);
+        assert_ne!(hash, "0".repeat(128));
     }
 
     #[test]

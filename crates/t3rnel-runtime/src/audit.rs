@@ -1,7 +1,7 @@
 //! Merkle hash chain audit trail for security-critical actions.
 //!
 //! Every auditable event is appended to an append-only log where each entry
-//! contains the SHA-256 hash of its own contents concatenated with the hash of
+//! contains the SHA-512 hash of its own contents concatenated with the hash of
 //! the previous entry, forming a tamper-evident chain (similar to a blockchain).
 //!
 //! When a database connection is provided (`with_db`), entries are persisted to
@@ -10,7 +10,7 @@
 use chrono::Utc;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::sync::{Arc, Mutex};
 
 /// Categories of auditable actions within the agent runtime.
@@ -61,13 +61,13 @@ pub struct AuditEntry {
     pub detail: String,
     /// The outcome of the action (e.g. "ok", "denied", an error message).
     pub outcome: String,
-    /// SHA-256 hash of the previous entry (or all-zeros for the genesis).
+    /// SHA-512 hash of the previous entry (or all-zeros for the genesis).
     pub prev_hash: String,
-    /// SHA-256 hash of this entry's content concatenated with `prev_hash`.
+    /// SHA-512 hash of this entry's content concatenated with `prev_hash`.
     pub hash: String,
 }
 
-/// Computes the SHA-256 hash for a single audit entry from its fields.
+/// Computes the SHA-512 hash for a single audit entry from its fields.
 fn compute_entry_hash(
     seq: u64,
     timestamp: &str,
@@ -77,7 +77,7 @@ fn compute_entry_hash(
     outcome: &str,
     prev_hash: &str,
 ) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha512::new();
     hasher.update(seq.to_string().as_bytes());
     hasher.update(timestamp.as_bytes());
     hasher.update(agent_id.as_bytes());
@@ -106,7 +106,7 @@ impl AuditLog {
     pub fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
-            tip: Mutex::new("0".repeat(64)),
+            tip: Mutex::new("0".repeat(128)),
             db: None,
         }
     }
@@ -118,7 +118,7 @@ impl AuditLog {
     /// to both the in-memory chain and the database.
     pub fn with_db(conn: Arc<Mutex<Connection>>) -> Self {
         let mut entries = Vec::new();
-        let mut tip = "0".repeat(64);
+        let mut tip = "0".repeat(128);
 
         // Load existing entries from database
         if let Ok(db) = conn.lock() {
@@ -196,7 +196,7 @@ impl AuditLog {
         log
     }
 
-    /// Records a new auditable event and returns the SHA-256 hash of the entry.
+    /// Records a new auditable event and returns the SHA-512 hash of the entry.
     ///
     /// The entry is atomically appended to the chain with the current tip as
     /// its `prev_hash`, and the tip is advanced to the new hash.
@@ -266,7 +266,7 @@ impl AuditLog {
     /// Every seq whose `prev_hash` does not match the entry before it (the whole chain, not just the first break).
     pub fn chain_breaks(&self) -> Vec<u64> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let mut expected_prev = "0".repeat(64);
+        let mut expected_prev = "0".repeat(128);
         let mut breaks = Vec::new();
         for entry in entries.iter() {
             if entry.prev_hash != expected_prev {
@@ -283,7 +283,7 @@ impl AuditLog {
     /// the first inconsistency found.
     pub fn verify_integrity(&self) -> Result<(), String> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        let mut expected_prev = "0".repeat(64);
+        let mut expected_prev = "0".repeat(128);
 
         for entry in entries.iter() {
             if entry.prev_hash != expected_prev {
@@ -661,7 +661,7 @@ mod tests {
 
         // Verify the chain links are correct
         let entries = log.recent(4);
-        assert_eq!(entries[0].prev_hash, "0".repeat(64));
+        assert_eq!(entries[0].prev_hash, "0".repeat(128));
         assert_eq!(entries[1].prev_hash, entries[0].hash);
         assert_eq!(entries[2].prev_hash, entries[1].hash);
         assert_eq!(entries[3].prev_hash, entries[2].hash);
@@ -689,7 +689,7 @@ mod tests {
     fn test_audit_tip_changes() {
         let log = AuditLog::new();
         let genesis_tip = log.tip_hash();
-        assert_eq!(genesis_tip, "0".repeat(64));
+        assert_eq!(genesis_tip, "0".repeat(128));
 
         let h1 = log.record("a", AuditAction::AgentSpawn, "spawn", "ok");
         assert_eq!(log.tip_hash(), h1);

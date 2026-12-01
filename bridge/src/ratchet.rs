@@ -132,6 +132,7 @@ fn scheme_name(scheme: AuthScheme) -> &'static str {
         AuthScheme::Basic => "basic",
         AuthScheme::QueryKey => "query-key",
         AuthScheme::HmacSha256 => "hmac-sha256",
+        AuthScheme::HmacSha512 => "hmac-sha512",
     }
 }
 

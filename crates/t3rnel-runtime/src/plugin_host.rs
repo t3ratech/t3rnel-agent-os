@@ -159,6 +159,7 @@ fn signed_permissions_to_rules(perms: &SignedPermissions) -> (Vec<EgressRule>, V
             "basic" => Scheme::Basic,
             "query-key" => Scheme::QueryKey,
             "hmac-sha256" => Scheme::HmacSha256,
+            "hmac-sha512" => Scheme::HmacSha512,
             _ => continue, // unknown scheme: never inject the secret
         };
         auth.push(AuthBinding {

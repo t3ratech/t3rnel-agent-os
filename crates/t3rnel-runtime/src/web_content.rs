@@ -1,10 +1,10 @@
 //! External content markers and HTML→Markdown extraction.
 //!
-//! Content markers use SHA256-based deterministic boundaries to wrap untrusted
+//! Content markers use SHA-512-based deterministic boundaries to wrap untrusted
 //! content from external URLs. HTML extraction converts web pages to clean
 //! Markdown without any external dependencies.
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 // ---------------------------------------------------------------------------
 // ASCII case-insensitive find — byte offsets always valid on original string
@@ -35,13 +35,13 @@ fn find_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
 // External content markers
 // ---------------------------------------------------------------------------
 
-/// Generate a deterministic boundary string from a source URL using SHA256.
-/// The boundary is 12 hex characters derived from the URL hash.
+/// Generate a deterministic boundary string from a source URL using SHA-512.
+/// The boundary is the full lowercase SHA-512 digest of the URL.
 pub fn content_boundary(source_url: &str) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha512::new();
     hasher.update(source_url.as_bytes());
     let hash = hasher.finalize();
-    let hex = hex::encode(&hash[..6]); // 6 bytes = 12 hex chars
+    let hex = hex::encode(hash);
     format!("EXTCONTENT_{hex}")
 }
 

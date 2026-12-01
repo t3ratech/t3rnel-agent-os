@@ -9,8 +9,14 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
+
+/// Approvals must expire within a day (OS §05 §14.2, comms spec §7.2).
+pub const MAX_PENDING_TTL_SECS: i64 = 86_400;
+/// Action-id prefix for Slack Block Kit buttons (comms spec §7.3).
+pub const APPROVAL_ACTION_PREFIX: &str = "t3rnel_approval:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +73,29 @@ pub struct PendingAction {
     pub decided_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub wa_message_id: Option<String>,
+    /// SHA-256 (hex) of the exact action this ask authorises — capability +
+    /// arguments. Buttons carry its first 8 hex chars; a click whose hash does
+    /// not match decides nothing (comms spec §7.2/§7.3).
+    #[serde(default)]
+    pub action_hash: Option<String>,
+    /// Plugin/agent id that raised the ask. Never allowed to be the resolver
+    /// (self-approval is refused).
+    #[serde(default)]
+    pub requested_by: Option<String>,
+    /// Optional principal allowed to decide (e.g. `slack:U123`). When set,
+    /// every resolver surface must match it exactly.
+    #[serde(default)]
+    pub bound_principal: Option<String>,
+    /// Where the ask was shown (e.g. `slack:#sys-approvals`).
+    #[serde(default)]
+    pub surface: Option<String>,
+    /// Platform message reference of the shown ask (`slack:C123:1700.0001`),
+    /// used for `chat.update` decision receipts.
+    #[serde(default)]
+    pub shown_message_ref: Option<String>,
+    /// Hash of the policy in force when the ask was raised, for audit.
+    #[serde(default)]
+    pub policy_snapshot_hash: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +115,27 @@ fn store_file(home: &std::path::Path) -> PathBuf {
 /// `~/.t3rnel` by itself let every test that raised an approval leave it in the operator's
 /// live approvals, and from there in the briefing and in chat prompts.
 static STORE: LazyLock<Mutex<PendingStore>> = LazyLock::new(|| Mutex::new(PendingStore::default()));
+
+/// Optional delivery hook fired after an `Approval` ask is created, so the
+/// comms surface (Slack buttons, §7) can show it without every producer
+/// knowing about chat. The hook must be cheap — it runs inside the creating
+/// call; it should spawn its own async work.
+pub type DeliveryHook = std::sync::Arc<dyn Fn(PendingAction) + Send + Sync>;
+static DELIVERY_HOOK: std::sync::RwLock<Option<DeliveryHook>> = std::sync::RwLock::new(None);
+
+/// Install (or replace) the post-create delivery hook.
+pub fn set_delivery_hook(hook: Option<DeliveryHook>) {
+    *DELIVERY_HOOK.write().unwrap() = hook;
+}
+
+fn fire_delivery_hook(item: &PendingAction) {
+    if item.kind != PendingKind::Approval {
+        return;
+    }
+    if let Some(hook) = DELIVERY_HOOK.read().unwrap().clone() {
+        hook(item.clone());
+    }
+}
 
 /// Bind the store to `home`: load what is saved there and keep saving there. The first binding
 /// wins; later calls (a second kernel in the same process) leave it where it is.
@@ -172,9 +222,55 @@ impl PendingStore {
         if item.state != PendingState::Pending {
             item.state = PendingState::Pending;
         }
+        // Approval asks always expire (comms spec §7.2) even when a caller
+        // bypassed `create_pending` and built the record directly.
+        if item.kind == PendingKind::Approval && item.expires_at.is_none() {
+            item.expires_at =
+                Some(item.created_at + chrono::Duration::seconds(MAX_PENDING_TTL_SECS));
+        }
         self.items.push(item.clone());
         self.save();
         item
+    }
+
+    /// Principal-bound resolution (comms spec §7.3/§7.5): bound principal must
+    /// match, and neither `requested_by` nor `agent` may decide its own ask.
+    pub fn resolve_for_principal(
+        &mut self,
+        id: &str,
+        decision: &str,
+        note: Option<String>,
+        principal: &str,
+    ) -> Result<PendingAction, String> {
+        let item = self
+            .items
+            .iter()
+            .find(|i| i.id.eq_ignore_ascii_case(id))
+            .cloned()
+            .ok_or_else(|| format!("no pending item {id}"))?;
+        if let Some(bound) = item.bound_principal.as_deref() {
+            if bound != principal {
+                return Err(format!(
+                    "{id} is bound to principal {bound}; {principal} may not decide it"
+                ));
+            }
+        }
+        for requester in [&item.requested_by, &item.agent].into_iter().flatten() {
+            if requester == &principal || principal.ends_with(&format!(":{requester}")) {
+                return Err(format!("{principal} raised this ask and may not resolve it"));
+            }
+        }
+        let state = match decision {
+            "approve" | "approved" | "yes" => PendingState::Approved,
+            "reject" | "rejected" | "no" => PendingState::Rejected,
+            "cancel" | "cancelled" => PendingState::Cancelled,
+            other => {
+                return Err(format!(
+                    "unknown decision {other:?}; use approve|reject|cancel"
+                ))
+            }
+        };
+        self.resolve(id, state, note, principal)
     }
 
     /// Resolve a pending item. Returns the updated record, or an error string
@@ -277,25 +373,113 @@ pub fn get_pending(id: &str) -> Option<PendingAction> {
     STORE.lock().unwrap().get(id)
 }
 
+/// Hash of the exact action an ask authorises. Covers everything that
+/// determines what approving *does* — kind, summary, detail reference,
+/// callback and requesting agent — so a button minted for one ask can never
+/// decide another (comms spec §7.2).
+pub fn action_hash_for(
+    kind: &PendingKind,
+    summary: &str,
+    detail_ref: Option<&str>,
+    callback: Option<&str>,
+    agent: Option<&str>,
+) -> String {
+    let canonical = serde_json::json!({
+        "kind": kind.as_str(),
+        "summary": summary,
+        "detail_ref": detail_ref.unwrap_or(""),
+        "callback": callback.unwrap_or(""),
+        "agent": agent.unwrap_or(""),
+    });
+    let mut h = Sha256::new();
+    h.update(canonical.to_string().as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// Hash of the approval-relevant policy snapshot (operator table + guest
+/// policy). Stored on the record so a decision can be audited against the
+/// policy that was in force when the ask was raised.
+pub fn policy_snapshot_hash(operators: &serde_json::Value, guest_policy: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(guest_policy.as_bytes());
+    h.update(operators.to_string().as_bytes());
+    hex::encode(h.finalize())
+}
+
 pub fn create_pending(req: CreatePendingRequest) -> PendingAction {
-    STORE.lock().unwrap().create(PendingAction {
+    // Approvals expire within a day; an Approval ask with no explicit TTL
+    // gets the maximum, anything longer is clamped (comms spec §7.2).
+    let kind = req.kind.clone().unwrap_or(PendingKind::Script);
+    let ttl = req
+        .ttl_secs
+        .map(|s| s.clamp(60, MAX_PENDING_TTL_SECS))
+        .or(if kind == PendingKind::Approval {
+            Some(MAX_PENDING_TTL_SECS)
+        } else {
+            None
+        });
+    let action_hash = action_hash_for(
+        &kind,
+        &req.summary,
+        req.detail_ref.as_deref(),
+        req.callback.as_deref(),
+        req.agent.as_deref(),
+    );
+    let item = STORE.lock().unwrap().create(PendingAction {
         id: String::new(),
-        kind: req.kind.unwrap_or(PendingKind::Script),
+        kind,
         summary: req.summary,
         detail_ref: req.detail_ref,
         agent: req.agent,
         callback: req.callback,
         risk: req.risk,
         created_at: Utc::now(),
-        expires_at: req
-            .ttl_secs
-            .map(|s| Utc::now() + chrono::Duration::seconds(s)),
+        expires_at: ttl.map(|s| Utc::now() + chrono::Duration::seconds(s)),
         state: PendingState::Pending,
         decision_note: None,
         decided_by: None,
         decided_at: None,
         wa_message_id: req.wa_message_id,
-    })
+        action_hash: Some(action_hash),
+        requested_by: req.requested_by,
+        bound_principal: req.bound_principal,
+        surface: None,
+        shown_message_ref: None,
+        policy_snapshot_hash: req.policy_snapshot_hash,
+    });
+    fire_delivery_hook(&item);
+    item
+}
+
+/// Record where an ask was shown so a decision can update the original
+/// message into a receipt (comms spec §7.3 step 5).
+pub fn mark_shown(id: &str, surface: &str, message_ref: &str) -> Result<(), String> {
+    let mut store = STORE.lock().unwrap();
+    let item = store
+        .items
+        .iter_mut()
+        .find(|i| i.id.eq_ignore_ascii_case(id))
+        .ok_or_else(|| format!("no pending item {id}"))?;
+    item.surface = Some(surface.to_string());
+    item.shown_message_ref = Some(message_ref.to_string());
+    store.save();
+    Ok(())
+}
+
+/// Resolve on behalf of an authenticated principal. Enforces, in order:
+/// the record is pending and unexpired, `bound_principal` (when set) matches
+/// the principal exactly, the requester can never be the resolver, and the
+/// decision is one of approve/reject/cancel. Returns the updated record.
+pub fn resolve_for_principal(
+    id: &str,
+    decision: &str,
+    note: Option<String>,
+    principal: &str,
+) -> Result<PendingAction, String> {
+    STORE
+        .lock()
+        .unwrap()
+        .resolve_for_principal(id, decision, note, principal)
 }
 
 pub fn resolve_pending(
@@ -338,6 +522,15 @@ pub struct CreatePendingRequest {
     pub ttl_secs: Option<i64>,
     #[serde(default)]
     pub wa_message_id: Option<String>,
+    /// Plugin/agent id raising the ask — recorded, never allowed to resolve.
+    #[serde(default)]
+    pub requested_by: Option<String>,
+    /// Optional principal allowed to decide (e.g. `slack:U123`).
+    #[serde(default)]
+    pub bound_principal: Option<String>,
+    /// Policy snapshot hash captured by the caller at request time.
+    #[serde(default)]
+    pub policy_snapshot_hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -374,6 +567,12 @@ mod tests {
             decided_by: None,
             decided_at: None,
             wa_message_id: None,
+            action_hash: None,
+            requested_by: None,
+            bound_principal: None,
+            surface: None,
+            shown_message_ref: None,
+            policy_snapshot_hash: None,
         }
     }
 
@@ -423,5 +622,93 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("already expired"), "{err}");
         assert!(!store.sweep_expired(), "nothing more to sweep");
+    }
+
+    #[test]
+    fn action_hash_is_stable_and_covers_the_exact_action() {
+        let h1 = action_hash_for(
+            &PendingKind::Approval,
+            "deploy v1.2",
+            Some("detail-1"),
+            Some("cb"),
+            Some("agent-x"),
+        );
+        let h2 = action_hash_for(
+            &PendingKind::Approval,
+            "deploy v1.2",
+            Some("detail-1"),
+            Some("cb"),
+            Some("agent-x"),
+        );
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 64);
+        // Any change to what approving does changes the hash.
+        for changed in [
+            action_hash_for(&PendingKind::Approval, "deploy v1.3", Some("detail-1"), Some("cb"), Some("agent-x")),
+            action_hash_for(&PendingKind::Approval, "deploy v1.2", Some("detail-2"), Some("cb"), Some("agent-x")),
+            action_hash_for(&PendingKind::Approval, "deploy v1.2", Some("detail-1"), Some("cb2"), Some("agent-x")),
+            action_hash_for(&PendingKind::Approval, "deploy v1.2", Some("detail-1"), Some("cb"), Some("agent-y")),
+            action_hash_for(&PendingKind::Script, "deploy v1.2", Some("detail-1"), Some("cb"), Some("agent-x")),
+        ] {
+            assert_ne!(h1, changed);
+        }
+    }
+
+    #[test]
+    fn approval_asks_expire_within_a_day_and_clamp_longer_ttls() {
+        let mut store = PendingStore::default();
+        let a = store.create(item("approval", None));
+        assert_eq!(a.kind, PendingKind::Approval);
+        let ttl = a.expires_at.unwrap() - a.created_at;
+        assert!(ttl <= chrono::Duration::seconds(MAX_PENDING_TTL_SECS) + chrono::Duration::seconds(1));
+        assert!(ttl > chrono::Duration::hours(23));
+
+        let req = CreatePendingRequest {
+            summary: "long ask".into(),
+            kind: Some(PendingKind::Script),
+            detail_ref: None,
+            agent: None,
+            callback: None,
+            risk: None,
+            ttl_secs: Some(999_999),
+            wa_message_id: None,
+            requested_by: None,
+            bound_principal: None,
+            policy_snapshot_hash: None,
+        };
+        let b = create_pending(req);
+        let ttl = b.expires_at.unwrap() - b.created_at;
+        assert!(ttl <= chrono::Duration::seconds(MAX_PENDING_TTL_SECS) + chrono::Duration::seconds(1));
+    }
+
+    #[test]
+    fn bound_principal_and_self_approval_are_enforced() {
+        let mut store = PendingStore::default();
+        let mut it = item("bound ask", Some(600));
+        it.bound_principal = Some("slack:U123".into());
+        it.requested_by = Some("plugin:org.test".into());
+        let created = store.create(it);
+
+        // Wrong principal refused.
+        let err = store
+            .resolve_for_principal(&created.id, "approve", None, "slack:U999")
+            .unwrap_err();
+        assert!(err.contains("bound to principal"), "{err}");
+        // Right principal resolves.
+        let ok = store
+            .resolve_for_principal(&created.id, "approve", None, "slack:U123")
+            .unwrap();
+        assert_eq!(ok.state, PendingState::Approved);
+        assert_eq!(ok.decided_by.as_deref(), Some("slack:U123"));
+
+        // Self-approval refused even for the bound principal.
+        let mut store2 = PendingStore::default();
+        let mut it2 = item("self ask", Some(600));
+        it2.requested_by = Some("slack:U123".into());
+        let c2 = store2.create(it2);
+        let err = store2
+            .resolve_for_principal(&c2.id, "approve", None, "slack:U123")
+            .unwrap_err();
+        assert!(err.contains("may not resolve"), "{err}");
     }
 }

@@ -91,6 +91,9 @@ impl ApprovalPort for PendingApprovalPort {
             risk: Some(request.risk.clone()),
             ttl_secs: request.ttl_secs,
             wa_message_id: None,
+            requested_by: request.agent.clone(),
+            bound_principal: None,
+            policy_snapshot_hash: None,
         });
         Ok(item.id)
     }

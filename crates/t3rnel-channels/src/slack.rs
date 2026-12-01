@@ -5,6 +5,7 @@
 
 use crate::types::{
     split_message, ChannelAdapter, ChannelContent, ChannelMessage, ChannelType, ChannelUser,
+    InteractiveEvent,
 };
 use async_trait::async_trait;
 use dashmap::DashMap;
@@ -76,6 +77,21 @@ pub struct SlackAdapter {
     /// Recently-seen envelope_ids. Slack Socket Mode redelivers the same event
     /// across rotated WebSocket connections; this prevents double-processing.
     seen_envelopes: Arc<DashMap<String, Instant>>,
+    /// Per-message display identity (`chat:write.customize` scope). When set,
+    /// every postMessage carries `username`/`icon_emoji` so the assistant's
+    /// configured handle shows instead of the app's bot name (comms spec §11).
+    display_name: Option<String>,
+    icon_emoji: Option<String>,
+    /// Workspace/team id learned from auth.test — interactive events are only
+    /// honoured from this team (comms spec §7.3).
+    team_id: Arc<RwLock<Option<String>>>,
+    /// Outbound queue for interactive payloads (block_actions etc.) parsed off
+    /// the same Socket Mode connection as messages. Drained by
+    /// [`SlackAdapter::take_interactive_events`].
+    interactive_tx: mpsc::Sender<InteractiveEvent>,
+    interactive_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<InteractiveEvent>>>>,
+    /// name/id → channel id cache for outbound posts by name.
+    channel_id_cache: DashMap<String, String>,
 }
 
 impl SlackAdapter {
@@ -88,6 +104,7 @@ impl SlackAdapter {
         unfurl_links: bool,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (interactive_tx, interactive_rx) = mpsc::channel(64);
         Self {
             app_token: Zeroizing::new(app_token),
             bot_token: Zeroizing::new(bot_token),
@@ -101,7 +118,21 @@ impl SlackAdapter {
             auto_thread_reply,
             unfurl_links,
             seen_envelopes: Arc::new(DashMap::new()),
+            display_name: None,
+            icon_emoji: None,
+            team_id: Arc::new(RwLock::new(None)),
+            interactive_tx,
+            interactive_rx: Arc::new(tokio::sync::Mutex::new(Some(interactive_rx))),
+            channel_id_cache: DashMap::new(),
         }
+    }
+
+    /// Set the per-message display identity applied to every postMessage.
+    /// Empty/`None` values leave Slack's default bot identity in place.
+    pub fn with_identity(mut self, display_name: Option<String>, icon_emoji: Option<String>) -> Self {
+        self.display_name = display_name.filter(|s| !s.is_empty());
+        self.icon_emoji = icon_emoji.filter(|s| !s.is_empty());
+        self
     }
 
     /// Validate the bot token by calling auth.test.
@@ -124,7 +155,218 @@ impl SlackAdapter {
         }
 
         let user_id = resp["user_id"].as_str().unwrap_or("unknown").to_string();
+        if let Some(team) = resp["team_id"].as_str() {
+            *self.team_id.write().await = Some(team.to_string());
+        }
         Ok(user_id)
+    }
+
+    /// The workspace/team id this bot belongs to (learned at auth.test).
+    pub async fn team_id(&self) -> Option<String> {
+        self.team_id.read().await.clone()
+    }
+
+    /// Take the interactive-event receiver. Only the first call returns
+    /// `Some`; later calls (e.g. after a hot-reload rebuild) get `None`.
+    pub async fn take_interactive_events(
+        &self,
+    ) -> Option<mpsc::Receiver<InteractiveEvent>> {
+        self.interactive_rx.lock().await.take()
+    }
+
+    /// Resolve a channel reference to its Slack id. Accepts a raw id
+    /// (`C…`/`G…`/`D…`/`U…`-style), `#name`, or bare `name`; names are looked
+    /// up via `conversations.list` and cached.
+    pub async fn resolve_channel_id(&self, channel: &str) -> Result<String, String> {
+        let key = channel.trim().trim_start_matches('#').trim_start_matches('@');
+        if key.is_empty() {
+            return Err("empty channel reference".into());
+        }
+        // Slack ids are uppercase alphanumeric and at least ~9 chars.
+        if key.len() >= 9
+            && key
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && key.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        {
+            return Ok(key.to_string());
+        }
+        if let Some(id) = self.channel_id_cache.get(key) {
+            return Ok(id.clone());
+        }
+        // conversations.list — GET, not JSON POST: Slack silently ignores
+        // `types` in a JSON body and would only ever return public channels.
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut query: Vec<(&str, &str)> = vec![
+                ("types", "public_channel,private_channel"),
+                ("exclude_archived", "true"),
+                ("limit", "200"),
+            ];
+            if let Some(c) = &cursor {
+                query.push(("cursor", c.as_str()));
+            }
+            let resp = self
+                .client
+                .get(format!("{SLACK_API_BASE}/conversations.list"))
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", self.bot_token.as_str()),
+                )
+                .query(&query)
+                .send()
+                .await
+                .map_err(|e| format!("conversations.list: {e}"))?;
+            let json: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("conversations.list: bad json: {e}"))?;
+            if json["ok"].as_bool() != Some(true) {
+                let err = json["error"].as_str().unwrap_or("unknown");
+                if err == "missing_scope" {
+                    // Retry public-only.
+                    let resp = self
+                        .client
+                        .get(format!("{SLACK_API_BASE}/conversations.list"))
+                        .header(
+                            "Authorization",
+                            format!("Bearer {}", self.bot_token.as_str()),
+                        )
+                        .query(&[
+                            ("types", "public_channel"),
+                            ("exclude_archived", "true"),
+                            ("limit", "200"),
+                        ])
+                        .send()
+                        .await
+                        .map_err(|e| format!("conversations.list: {e}"))?;
+                    let json: serde_json::Value = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("conversations.list: bad json: {e}"))?;
+                    if json["ok"].as_bool() != Some(true) {
+                        return Err(format!(
+                            "conversations.list: {}",
+                            json["error"].as_str().unwrap_or("unknown")
+                        ));
+                    }
+                    return Self::find_channel_in_list(&json, key)
+                        .map(|id| {
+                            self.channel_id_cache.insert(key.to_string(), id.clone());
+                            id
+                        })
+                        .ok_or_else(|| format!("slack channel '#{key}' not found"));
+                }
+                return Err(format!("conversations.list: {err}"));
+            }
+            if let Some(id) = Self::find_channel_in_list(&json, key) {
+                self.channel_id_cache.insert(key.to_string(), id.clone());
+                return Ok(id);
+            }
+            cursor = json["response_metadata"]["next_cursor"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Err(format!("slack channel '#{key}' not found"))
+    }
+
+    fn find_channel_in_list(json: &serde_json::Value, name: &str) -> Option<String> {
+        json["channels"].as_array()?.iter().find_map(|c| {
+            if c["name"].as_str() == Some(name) && c["is_archived"].as_bool() != Some(true) {
+                c["id"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Post a Block Kit message. Returns `(channel_id, message_ts)` — the
+    /// ts is what `chat.update` needs for decision receipts (comms spec §7.3).
+    pub async fn post_blocks(
+        &self,
+        channel: &str,
+        text: &str,
+        blocks: serde_json::Value,
+    ) -> Result<(String, String), String> {
+        let channel_id = self.resolve_channel_id(channel).await?;
+        let mut body = serde_json::json!({
+            "channel": channel_id,
+            "text": text,
+            "blocks": blocks,
+            "unfurl_links": false,
+            "unfurl_media": false,
+        });
+        if let Some(name) = &self.display_name {
+            body["username"] = serde_json::json!(name);
+        }
+        if let Some(icon) = &self.icon_emoji {
+            body["icon_emoji"] = serde_json::json!(icon);
+        }
+        let resp: serde_json::Value = self
+            .client
+            .post(format!("{SLACK_API_BASE}/chat.postMessage"))
+            .header(
+                "Authorization",
+                format!("Bearer {}", self.bot_token.as_str()),
+            )
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("chat.postMessage: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("chat.postMessage: bad json: {e}"))?;
+        if resp["ok"].as_bool() != Some(true) {
+            return Err(format!(
+                "chat.postMessage: {}",
+                resp["error"].as_str().unwrap_or("unknown")
+            ));
+        }
+        Ok((
+            channel_id,
+            resp["ts"].as_str().unwrap_or("").to_string(),
+        ))
+    }
+
+    /// Replace a previously posted message (used to strip buttons and leave a
+    /// decision receipt in place, comms spec §7.3 step 5).
+    pub async fn update_message(
+        &self,
+        channel_id: &str,
+        ts: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let body = serde_json::json!({
+            "channel": channel_id,
+            "ts": ts,
+            "text": text,
+            "blocks": [],
+        });
+        let resp: serde_json::Value = self
+            .client
+            .post(format!("{SLACK_API_BASE}/chat.update"))
+            .header(
+                "Authorization",
+                format!("Bearer {}", self.bot_token.as_str()),
+            )
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("chat.update: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("chat.update: bad json: {e}"))?;
+        if resp["ok"].as_bool() != Some(true) {
+            return Err(format!(
+                "chat.update: {}",
+                resp["error"].as_str().unwrap_or("unknown")
+            ));
+        }
+        Ok(())
     }
 
     /// Send a message to a Slack channel via chat.postMessage.
@@ -145,6 +387,12 @@ impl SlackAdapter {
             });
             if let Some(ts) = thread_ts {
                 body["thread_ts"] = serde_json::json!(ts);
+            }
+            if let Some(name) = &self.display_name {
+                body["username"] = serde_json::json!(name);
+            }
+            if let Some(icon) = &self.icon_emoji {
+                body["icon_emoji"] = serde_json::json!(icon);
             }
 
             let resp: serde_json::Value = self
@@ -198,6 +446,7 @@ impl ChannelAdapter for SlackAdapter {
         let active_threads = self.active_threads.clone();
         let auto_thread_reply = self.auto_thread_reply;
         let seen_envelopes = self.seen_envelopes.clone();
+        let interactive_tx = self.interactive_tx.clone();
 
         // Spawn periodic cleanup of expired thread entries.
         {
@@ -350,6 +599,63 @@ impl ChannelAdapter for SlackAdapter {
                                 );
                                 if tx.send(msg).await.is_err() {
                                     return;
+                                }
+                            }
+                        }
+
+                        "interactive" => {
+                            // Ack first — Slack retries unacked envelopes.
+                            let envelope_id = payload["envelope_id"].as_str().unwrap_or("");
+                            if !envelope_id.is_empty() {
+                                let ack = serde_json::json!({ "envelope_id": envelope_id });
+                                if let Err(e) = ws_tx
+                                    .send(tokio_tungstenite::tungstenite::Message::Text(
+                                        serde_json::to_string(&ack).unwrap(),
+                                    ))
+                                    .await
+                                {
+                                    error!("Slack: failed to send interactive ack: {e}");
+                                    break 'inner true;
+                                }
+                            }
+                            // Socket Mode delivers the interactive payload as a
+                            // JSON-encoded string inside `payload`.
+                            let inner = match &payload["payload"] {
+                                serde_json::Value::String(s) => {
+                                    serde_json::from_str::<serde_json::Value>(s).ok()
+                                }
+                                v @ serde_json::Value::Object(_) => Some(v.clone()),
+                                _ => None,
+                            };
+                            let Some(inner) = inner else { continue };
+                            if inner["type"].as_str() != Some("block_actions") {
+                                debug!("Slack interactive type: {:?}", inner["type"]);
+                                continue;
+                            }
+                            let user_id = inner["user"]["id"].as_str().unwrap_or("").to_string();
+                            let channel_id =
+                                inner["channel"]["id"].as_str().unwrap_or("").to_string();
+                            let team_id = inner["team"]["id"].as_str().map(|s| s.to_string());
+                            let message_ts = inner["message"]["ts"]
+                                .as_str()
+                                .map(|s| s.to_string());
+                            if let Some(actions) = inner["actions"].as_array() {
+                                for action in actions {
+                                    let ev = InteractiveEvent {
+                                        user_id: user_id.clone(),
+                                        channel_id: channel_id.clone(),
+                                        team_id: team_id.clone(),
+                                        action_id: action["action_id"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        value: action["value"].as_str().unwrap_or("").to_string(),
+                                        message_ts: message_ts.clone(),
+                                        raw: inner.clone(),
+                                    };
+                                    if interactive_tx.send(ev).await.is_err() {
+                                        return;
+                                    }
                                 }
                             }
                         }

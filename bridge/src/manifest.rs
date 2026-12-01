@@ -208,6 +208,7 @@ pub enum AuthScheme {
     Basic,
     QueryKey,
     HmacSha256,
+    HmacSha512,
 }
 
 /// Data classification of content (05 §14.10). Declaration order is
@@ -1224,6 +1225,7 @@ mod tests {
             ("basic", AuthScheme::Basic),
             ("query-key", AuthScheme::QueryKey),
             ("hmac-sha256", AuthScheme::HmacSha256),
+            ("hmac-sha512", AuthScheme::HmacSha512),
         ] {
             let yaml = VLC.replace("scheme: \"basic\"", &format!("scheme: \"{yaml_scheme}\""));
             assert_eq!(

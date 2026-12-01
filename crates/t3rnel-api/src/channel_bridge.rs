@@ -3,7 +3,7 @@
 //! Implements `ChannelBridgeHandle` on `T3rnelKernel` and provides the
 //! `start_channel_bridge()` entry point called by the daemon.
 
-use t3rnel_channels::bridge::{BridgeManager, ChannelBridgeHandle};
+use t3rnel_channels::bridge::{BridgeManager, ChannelAuthority, ChannelBridgeHandle};
 use t3rnel_channels::discord::DiscordAdapter;
 use t3rnel_channels::email::{AgentMailAdapter, EmailAdapter};
 use t3rnel_channels::google_chat::GoogleChatAdapter;
@@ -857,6 +857,35 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
             .map_err(|e| e.to_string())
     }
 
+    /// Inbound authority gate (comms spec §6.2): when
+    /// `[conversations.operators."<channel>"]` lists senders for this channel
+    /// type, only those senders are operators; everyone else is a guest.
+    /// Channels with no operator table keep legacy allow-all behaviour.
+    async fn inbound_authority(
+        &self,
+        channel_type: &str,
+        platform_id: &str,
+    ) -> ChannelAuthority {
+        let conv = &self.kernel.config.conversations;
+        if !conv.enabled {
+            return ChannelAuthority::operator();
+        }
+        let Some(table) = conv.operators.get(channel_type) else {
+            return ChannelAuthority::operator();
+        };
+        if table.is_empty() {
+            return ChannelAuthority::operator();
+        }
+        match table.get(platform_id) {
+            Some(grant) => ChannelAuthority {
+                allowed: true,
+                roles: grant.roles.clone(),
+                guest_notify: false,
+            },
+            None => ChannelAuthority::guest(conv.guest_policy == "refuse"),
+        }
+    }
+
     async fn record_delivery(
         &self,
         agent_id: AgentId,
@@ -1047,7 +1076,7 @@ fn parse_trigger_pattern(s: &str) -> Option<t3rnel_kernel::triggers::TriggerPatt
 /// Resolve a token: if the value looks like an actual secret (contains `:`,
 /// starts with `xoxb-`, `xapp-`, `sk-`, etc.), use it directly.
 /// Otherwise treat it as an env var name and look it up.
-fn read_token(env_var_or_token: &str, adapter_name: &str) -> Option<String> {
+fn read_token(kernel: &T3rnelKernel, env_var_or_token: &str, adapter_name: &str) -> Option<String> {
     // Heuristic: actual tokens contain `:` (Telegram, Discord) or start with
     // known prefixes. Env var names are uppercase ASCII identifiers.
     let looks_like_token = env_var_or_token.contains(':')
@@ -1066,20 +1095,45 @@ fn read_token(env_var_or_token: &str, adapter_name: &str) -> Option<String> {
         return Some(env_var_or_token.to_string());
     }
 
-    match std::env::var(env_var_or_token) {
-        Ok(t) if !t.is_empty() => Some(t),
-        Ok(_) => {
-            warn!("{adapter_name} token env var '{env_var_or_token}' is set but empty, skipping");
-            None
+    // Credential chain: vault → dotenv → env var (comms spec §3.3 — channel
+    // credentials are vault-brokered; config holds names, never values).
+    if let Some(t) = kernel.resolve_credential(env_var_or_token) {
+        if !t.is_empty() {
+            return Some(t);
         }
-        Err(_) => {
-            warn!(
-                "{adapter_name} token env var '{env_var_or_token}' not set, skipping. \
-                 Set it with: export {env_var_or_token}=<your-token>"
-            );
-            None
-        }
+        warn!("{adapter_name} token '{env_var_or_token}' resolved empty, skipping");
+        return None;
     }
+
+    // `vault:<name>` refs resolve straight against the credential vault.
+    if let Some(vault_name) = env_var_or_token.strip_prefix("vault:") {
+        if let Some(t) = kernel.resolve_credential(vault_name) {
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+        warn!("{adapter_name} vault secret '{vault_name}' not found or empty, skipping");
+        return None;
+    }
+
+    warn!(
+        "{adapter_name} token '{env_var_or_token}' not found in vault, dotenv or env. \
+         Set it with: export {env_var_or_token}=<your-token>"
+    );
+    None
+}
+
+/// Resolve a stable role key (e.g. "orchestrator") to an agent's display
+/// name for the name-based router (comms spec §11.3). Matches
+/// `manifest.role` first, then the agent name itself; returns `None` when
+/// no live agent holds the role so the caller can fall back.
+fn resolve_role_agent_name(kernel: &T3rnelKernel, role: &str) -> Option<String> {
+    let entries = kernel.registry.list();
+    entries
+        .iter()
+        .find(|e| e.manifest.role == role)
+        .or_else(|| entries.iter().find(|e| e.name == role))
+        .map(|e| e.name.clone())
 }
 
 /// Start the channel bridge for all configured channels based on kernel config.
@@ -1158,7 +1212,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Telegram
     if let Some(ref tg_config) = config.telegram {
-        if let Some(token) = read_token(&tg_config.bot_token_env, "Telegram") {
+        if let Some(token) = read_token(&kernel, &tg_config.bot_token_env, "Telegram") {
             let poll_interval = Duration::from_secs(tg_config.poll_interval_secs);
             let adapter = Arc::new(TelegramAdapter::with_thread_routes(
                 token,
@@ -1173,7 +1227,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Discord
     if let Some(ref dc_config) = config.discord {
-        if let Some(token) = read_token(&dc_config.bot_token_env, "Discord") {
+        if let Some(token) = read_token(&kernel, &dc_config.bot_token_env, "Discord") {
             let adapter = Arc::new(DiscordAdapter::new(
                 token,
                 dc_config.allowed_guilds.clone(),
@@ -1188,24 +1242,49 @@ pub async fn start_channel_bridge_with_config(
 
     // Slack
     if let Some(ref sl_config) = config.slack {
-        if let Some(app_token) = read_token(&sl_config.app_token_env, "Slack (app)") {
-            if let Some(bot_token) = read_token(&sl_config.bot_token_env, "Slack (bot)") {
-                let adapter = Arc::new(SlackAdapter::new(
-                    app_token,
-                    bot_token,
-                    sl_config.allowed_channels.clone(),
-                    sl_config.auto_thread_reply,
-                    sl_config.thread_ttl_hours,
-                    sl_config.unfurl_links,
-                ));
-                adapters.push((adapter, sl_config.default_agent.clone()));
+        if let Some(app_token) = read_token(&kernel, &sl_config.app_token_env, "Slack (app)") {
+            if let Some(bot_token) = read_token(&kernel, &sl_config.bot_token_env, "Slack (bot)") {
+                // Per-message identity comes from [identity] (comms spec §11);
+                // empty strings fall back to the app's own bot name.
+                let ident = &kernel.config.identity;
+                let adapter = Arc::new(
+                    SlackAdapter::new(
+                        app_token,
+                        bot_token,
+                        sl_config.allowed_channels.clone(),
+                        sl_config.auto_thread_reply,
+                        sl_config.thread_ttl_hours,
+                        sl_config.unfurl_links,
+                    )
+                    .with_identity(
+                        Some(ident.assistant_name.clone()),
+                        Some(ident.assistant_icon.clone()),
+                    ),
+                );
+                // Comms §7: this adapter is the approvals surface — register
+                // it for delivery/receipts, drain its interactive events into
+                // the approval resolver, and hook new asks into Slack.
+                crate::approvals_surface::register_slack_adapter(adapter.clone());
+                if let Some(rx) = adapter.take_interactive_events().await {
+                    crate::approvals_surface::spawn_interactive_handler(kernel.clone(), rx);
+                }
+                crate::approvals_surface::install_delivery_hook(kernel.clone());
+                // default_role resolves a stable role key ("orchestrator") to
+                // the agent's display name; default_agent remains the legacy
+                // name-based path.
+                let default_agent = match sl_config.default_role.as_deref() {
+                    Some(role) => resolve_role_agent_name(&kernel, role)
+                        .or_else(|| sl_config.default_agent.clone()),
+                    None => sl_config.default_agent.clone(),
+                };
+                adapters.push((adapter, default_agent));
             }
         }
     }
 
     // WhatsApp — supports Cloud API mode (access token) or Web/QR mode (gateway URL)
     if let Some(ref wa_config) = config.whatsapp {
-        let cloud_token = read_token(&wa_config.access_token_env, "WhatsApp");
+        let cloud_token = read_token(&kernel, &wa_config.access_token_env, "WhatsApp");
         let gateway_url = std::env::var(&wa_config.gateway_url_env)
             .ok()
             .filter(|u| !u.is_empty());
@@ -1213,7 +1292,7 @@ pub async fn start_channel_bridge_with_config(
         if cloud_token.is_some() || gateway_url.is_some() {
             let token = cloud_token.unwrap_or_default();
             let verify_token =
-                read_token(&wa_config.verify_token_env, "WhatsApp (verify)").unwrap_or_default();
+                read_token(&kernel, &wa_config.verify_token_env, "WhatsApp (verify)").unwrap_or_default();
             let adapter = Arc::new(
                 WhatsAppAdapter::new(
                     wa_config.phone_number_id.clone(),
@@ -1244,13 +1323,13 @@ pub async fn start_channel_bridge_with_config(
 
     // Matrix
     if let Some(ref mx_config) = config.matrix {
-        if let Some(token) = read_token(&mx_config.access_token_env, "Matrix") {
+        if let Some(token) = read_token(&kernel, &mx_config.access_token_env, "Matrix") {
             // MSC2918 refresh-token support: optional env var, when present the
             // adapter auto-recovers from M_UNKNOWN_TOKEN 401s.
             let refresh = mx_config
                 .refresh_token_env
                 .as_deref()
-                .and_then(|env| read_token(env, "Matrix refresh"));
+                .and_then(|env| read_token(&kernel, env, "Matrix refresh"));
             let adapter = Arc::new(MatrixAdapter::with_refresh_token(
                 mx_config.homeserver_url.clone(),
                 mx_config.user_id.clone(),
@@ -1266,7 +1345,7 @@ pub async fn start_channel_bridge_with_config(
     // Email
     if let Some(ref em_config) = config.email {
         if em_config.provider.eq_ignore_ascii_case("agentmail") {
-            if let Some(api_key) = read_token(&em_config.agentmail_api_key_env, "AgentMail") {
+            if let Some(api_key) = read_token(&kernel, &em_config.agentmail_api_key_env, "AgentMail") {
                 let inbox_id = if !em_config.agentmail_inbox.is_empty() {
                     em_config.agentmail_inbox.clone()
                 } else if let Ok(env_inbox) = std::env::var("T3RNEL_AGENTMAIL_INBOX") {
@@ -1291,7 +1370,7 @@ pub async fn start_channel_bridge_with_config(
                     adapters.push((adapter, em_config.default_agent.clone()));
                 }
             }
-        } else if let Some(password) = read_token(&em_config.password_env, "Email") {
+        } else if let Some(password) = read_token(&kernel, &em_config.password_env, "Email") {
             let adapter = Arc::new(EmailAdapter::new(
                 em_config.imap_host.clone(),
                 em_config.imap_port,
@@ -1309,7 +1388,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Teams
     if let Some(ref tm_config) = config.teams {
-        if let Some(password) = read_token(&tm_config.app_password_env, "Teams") {
+        if let Some(password) = read_token(&kernel, &tm_config.app_password_env, "Teams") {
             let adapter = Arc::new(TeamsAdapter::new(
                 tm_config.app_id.clone(),
                 password,
@@ -1322,7 +1401,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Mattermost
     if let Some(ref mm_config) = config.mattermost {
-        if let Some(token) = read_token(&mm_config.token_env, "Mattermost") {
+        if let Some(token) = read_token(&kernel, &mm_config.token_env, "Mattermost") {
             let adapter = Arc::new(MattermostAdapter::new(
                 mm_config.server_url.clone(),
                 token,
@@ -1338,7 +1417,7 @@ pub async fn start_channel_bridge_with_config(
             let password = irc_config
                 .password_env
                 .as_ref()
-                .and_then(|env| read_token(env, "IRC"));
+                .and_then(|env| read_token(&kernel, env, "IRC"));
             let adapter = Arc::new(IrcAdapter::new(
                 irc_config.server.clone(),
                 irc_config.port,
@@ -1355,7 +1434,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Google Chat
     if let Some(ref gc_config) = config.google_chat {
-        if let Some(key) = read_token(&gc_config.service_account_env, "Google Chat") {
+        if let Some(key) = read_token(&kernel, &gc_config.service_account_env, "Google Chat") {
             let adapter = Arc::new(GoogleChatAdapter::new(
                 key,
                 gc_config.space_ids.clone(),
@@ -1367,7 +1446,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Twitch
     if let Some(ref tw_config) = config.twitch {
-        if let Some(token) = read_token(&tw_config.oauth_token_env, "Twitch") {
+        if let Some(token) = read_token(&kernel, &tw_config.oauth_token_env, "Twitch") {
             let adapter = Arc::new(TwitchAdapter::new(
                 token,
                 tw_config.channels.clone(),
@@ -1379,7 +1458,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Rocket.Chat
     if let Some(ref rc_config) = config.rocketchat {
-        if let Some(token) = read_token(&rc_config.token_env, "Rocket.Chat") {
+        if let Some(token) = read_token(&kernel, &rc_config.token_env, "Rocket.Chat") {
             let adapter = Arc::new(RocketChatAdapter::new(
                 rc_config.server_url.clone(),
                 token,
@@ -1392,7 +1471,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Zulip
     if let Some(ref z_config) = config.zulip {
-        if let Some(api_key) = read_token(&z_config.api_key_env, "Zulip") {
+        if let Some(api_key) = read_token(&kernel, &z_config.api_key_env, "Zulip") {
             let adapter = Arc::new(ZulipAdapter::new(
                 z_config.server_url.clone(),
                 z_config.bot_email.clone(),
@@ -1405,7 +1484,7 @@ pub async fn start_channel_bridge_with_config(
 
     // XMPP
     if let Some(ref x_config) = config.xmpp {
-        if let Some(password) = read_token(&x_config.password_env, "XMPP") {
+        if let Some(password) = read_token(&kernel, &x_config.password_env, "XMPP") {
             let adapter = Arc::new(XmppAdapter::new(
                 x_config.jid.clone(),
                 password,
@@ -1421,8 +1500,8 @@ pub async fn start_channel_bridge_with_config(
 
     // LINE
     if let Some(ref ln_config) = config.line {
-        if let Some(secret) = read_token(&ln_config.channel_secret_env, "LINE (secret)") {
-            if let Some(token) = read_token(&ln_config.access_token_env, "LINE (token)") {
+        if let Some(secret) = read_token(&kernel, &ln_config.channel_secret_env, "LINE (secret)") {
+            if let Some(token) = read_token(&kernel, &ln_config.access_token_env, "LINE (token)") {
                 let adapter = Arc::new(LineAdapter::new(secret, token, ln_config.webhook_port));
                 adapters.push((adapter, ln_config.default_agent.clone()));
             }
@@ -1431,7 +1510,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Viber
     if let Some(ref vb_config) = config.viber {
-        if let Some(token) = read_token(&vb_config.auth_token_env, "Viber") {
+        if let Some(token) = read_token(&kernel, &vb_config.auth_token_env, "Viber") {
             let adapter = Arc::new(ViberAdapter::new(
                 token,
                 vb_config.webhook_url.clone(),
@@ -1443,9 +1522,9 @@ pub async fn start_channel_bridge_with_config(
 
     // Facebook Messenger
     if let Some(ref ms_config) = config.messenger {
-        if let Some(page_token) = read_token(&ms_config.page_token_env, "Messenger (page)") {
+        if let Some(page_token) = read_token(&kernel, &ms_config.page_token_env, "Messenger (page)") {
             let verify_token =
-                read_token(&ms_config.verify_token_env, "Messenger (verify)").unwrap_or_default();
+                read_token(&kernel, &ms_config.verify_token_env, "Messenger (verify)").unwrap_or_default();
             let adapter = Arc::new(MessengerAdapter::new(
                 page_token,
                 verify_token,
@@ -1457,8 +1536,8 @@ pub async fn start_channel_bridge_with_config(
 
     // Reddit
     if let Some(ref rd_config) = config.reddit {
-        if let Some(secret) = read_token(&rd_config.client_secret_env, "Reddit (secret)") {
-            if let Some(password) = read_token(&rd_config.password_env, "Reddit (password)") {
+        if let Some(secret) = read_token(&kernel, &rd_config.client_secret_env, "Reddit (secret)") {
+            if let Some(password) = read_token(&kernel, &rd_config.password_env, "Reddit (password)") {
                 let adapter = Arc::new(RedditAdapter::new(
                     rd_config.client_id.clone(),
                     secret,
@@ -1473,7 +1552,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Mastodon
     if let Some(ref md_config) = config.mastodon {
-        if let Some(token) = read_token(&md_config.access_token_env, "Mastodon") {
+        if let Some(token) = read_token(&kernel, &md_config.access_token_env, "Mastodon") {
             let adapter = Arc::new(MastodonAdapter::new(md_config.instance_url.clone(), token));
             adapters.push((adapter, md_config.default_agent.clone()));
         }
@@ -1481,7 +1560,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Bluesky
     if let Some(ref bs_config) = config.bluesky {
-        if let Some(password) = read_token(&bs_config.app_password_env, "Bluesky") {
+        if let Some(password) = read_token(&kernel, &bs_config.app_password_env, "Bluesky") {
             let adapter = Arc::new(BlueskyAdapter::new(bs_config.identifier.clone(), password));
             adapters.push((adapter, bs_config.default_agent.clone()));
         }
@@ -1489,12 +1568,12 @@ pub async fn start_channel_bridge_with_config(
 
     // Feishu/Lark
     if let Some(ref fs_config) = config.feishu {
-        if let Some(secret) = read_token(&fs_config.app_secret_env, "Feishu") {
+        if let Some(secret) = read_token(&kernel, &fs_config.app_secret_env, "Feishu") {
             let region = t3rnel_channels::feishu::FeishuRegion::parse_region(&fs_config.region);
             let encrypt_key = fs_config
                 .encrypt_key_env
                 .as_ref()
-                .and_then(|env| read_token(env, "Feishu encrypt_key"));
+                .and_then(|env| read_token(&kernel, env, "Feishu encrypt_key"));
             let adapter = match fs_config.mode {
                 FeishuMode::Webhook => Arc::new(FeishuAdapter::with_config(
                     fs_config.app_id.clone(),
@@ -1518,7 +1597,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Revolt
     if let Some(ref rv_config) = config.revolt {
-        if let Some(token) = read_token(&rv_config.bot_token_env, "Revolt") {
+        if let Some(token) = read_token(&kernel, &rv_config.bot_token_env, "Revolt") {
             let mut adapter = RevoltAdapter::with_urls(
                 token,
                 rv_config.api_url.clone(),
@@ -1533,7 +1612,7 @@ pub async fn start_channel_bridge_with_config(
 
     // WeCom/WeChat Work
     if let Some(ref wc_config) = config.wecom {
-        if let Some(secret) = read_token(&wc_config.secret_env, "WeCom") {
+        if let Some(secret) = read_token(&kernel, &wc_config.secret_env, "WeCom") {
             let adapter = Arc::new(WeComAdapter::with_verification(
                 wc_config.corp_id.clone(),
                 wc_config.agent_id.clone(),
@@ -1550,7 +1629,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Nextcloud Talk
     if let Some(ref nc_config) = config.nextcloud {
-        if let Some(token) = read_token(&nc_config.token_env, "Nextcloud") {
+        if let Some(token) = read_token(&kernel, &nc_config.token_env, "Nextcloud") {
             let adapter = Arc::new(NextcloudAdapter::new(
                 nc_config.server_url.clone(),
                 token,
@@ -1562,7 +1641,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Guilded
     if let Some(ref gd_config) = config.guilded {
-        if let Some(token) = read_token(&gd_config.bot_token_env, "Guilded") {
+        if let Some(token) = read_token(&kernel, &gd_config.bot_token_env, "Guilded") {
             let adapter = Arc::new(GuildedAdapter::new(token, gd_config.server_ids.clone()));
             adapters.push((adapter, gd_config.default_agent.clone()));
         }
@@ -1570,7 +1649,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Keybase
     if let Some(ref kb_config) = config.keybase {
-        if let Some(paperkey) = read_token(&kb_config.paperkey_env, "Keybase") {
+        if let Some(paperkey) = read_token(&kernel, &kb_config.paperkey_env, "Keybase") {
             let adapter = Arc::new(KeybaseAdapter::new(
                 kb_config.username.clone(),
                 paperkey,
@@ -1582,7 +1661,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Threema
     if let Some(ref tm_config) = config.threema {
-        if let Some(secret) = read_token(&tm_config.secret_env, "Threema") {
+        if let Some(secret) = read_token(&kernel, &tm_config.secret_env, "Threema") {
             let adapter = Arc::new(ThreemaAdapter::new(
                 tm_config.threema_id.clone(),
                 secret,
@@ -1594,7 +1673,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Nostr
     if let Some(ref ns_config) = config.nostr {
-        if let Some(key) = read_token(&ns_config.private_key_env, "Nostr") {
+        if let Some(key) = read_token(&kernel, &ns_config.private_key_env, "Nostr") {
             let adapter = Arc::new(NostrAdapter::new(key, ns_config.relays.clone()));
             adapters.push((adapter, ns_config.default_agent.clone()));
         }
@@ -1602,7 +1681,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Webex
     if let Some(ref wx_config) = config.webex {
-        if let Some(token) = read_token(&wx_config.bot_token_env, "Webex") {
+        if let Some(token) = read_token(&kernel, &wx_config.bot_token_env, "Webex") {
             let adapter = Arc::new(WebexAdapter::new(token, wx_config.allowed_rooms.clone()));
             adapters.push((adapter, wx_config.default_agent.clone()));
         }
@@ -1610,7 +1689,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Pumble
     if let Some(ref pb_config) = config.pumble {
-        if let Some(token) = read_token(&pb_config.bot_token_env, "Pumble") {
+        if let Some(token) = read_token(&kernel, &pb_config.bot_token_env, "Pumble") {
             let adapter = Arc::new(PumbleAdapter::new(token, pb_config.webhook_port));
             adapters.push((adapter, pb_config.default_agent.clone()));
         }
@@ -1618,7 +1697,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Flock
     if let Some(ref fl_config) = config.flock {
-        if let Some(token) = read_token(&fl_config.bot_token_env, "Flock") {
+        if let Some(token) = read_token(&kernel, &fl_config.bot_token_env, "Flock") {
             let adapter = Arc::new(FlockAdapter::new(token, fl_config.webhook_port));
             adapters.push((adapter, fl_config.default_agent.clone()));
         }
@@ -1626,7 +1705,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Twist
     if let Some(ref tw_config) = config.twist {
-        if let Some(token) = read_token(&tw_config.token_env, "Twist") {
+        if let Some(token) = read_token(&kernel, &tw_config.token_env, "Twist") {
             let adapter = Arc::new(TwistAdapter::new(
                 token,
                 tw_config.workspace_id.clone(),
@@ -1640,7 +1719,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Mumble
     if let Some(ref mb_config) = config.mumble {
-        if let Some(password) = read_token(&mb_config.password_env, "Mumble") {
+        if let Some(password) = read_token(&kernel, &mb_config.password_env, "Mumble") {
             let adapter = Arc::new(MumbleAdapter::new(
                 mb_config.host.clone(),
                 mb_config.port,
@@ -1654,8 +1733,8 @@ pub async fn start_channel_bridge_with_config(
 
     // DingTalk (webhook mode)
     if let Some(ref dt_config) = config.dingtalk {
-        if let Some(token) = read_token(&dt_config.access_token_env, "DingTalk") {
-            let secret = read_token(&dt_config.secret_env, "DingTalk (secret)").unwrap_or_default();
+        if let Some(token) = read_token(&kernel, &dt_config.access_token_env, "DingTalk") {
+            let secret = read_token(&kernel, &dt_config.secret_env, "DingTalk (secret)").unwrap_or_default();
             let adapter = Arc::new(DingTalkAdapter::new(token, secret, dt_config.webhook_port));
             adapters.push((adapter, dt_config.default_agent.clone()));
         }
@@ -1663,12 +1742,12 @@ pub async fn start_channel_bridge_with_config(
 
     // DingTalk (stream mode)
     if let Some(ref ds_config) = config.dingtalk_stream {
-        if let Some(app_key) = read_token(&ds_config.app_key_env, "DingTalk Stream (app_key)") {
+        if let Some(app_key) = read_token(&kernel, &ds_config.app_key_env, "DingTalk Stream (app_key)") {
             if let Some(app_secret) =
-                read_token(&ds_config.app_secret_env, "DingTalk Stream (app_secret)")
+                read_token(&kernel, &ds_config.app_secret_env, "DingTalk Stream (app_secret)")
             {
                 let robot_code =
-                    read_token(&ds_config.robot_code_env, "DingTalk Stream (robot_code)")
+                    read_token(&kernel, &ds_config.robot_code_env, "DingTalk Stream (robot_code)")
                         .unwrap_or_else(|| app_key.clone());
                 let adapter = Arc::new(DingTalkStreamAdapter::new(app_key, app_secret, robot_code));
                 adapters.push((adapter, ds_config.default_agent.clone()));
@@ -1678,7 +1757,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Discourse
     if let Some(ref dc_config) = config.discourse {
-        if let Some(api_key) = read_token(&dc_config.api_key_env, "Discourse") {
+        if let Some(api_key) = read_token(&kernel, &dc_config.api_key_env, "Discourse") {
             let adapter = Arc::new(DiscourseAdapter::new(
                 dc_config.base_url.clone(),
                 api_key,
@@ -1691,7 +1770,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Gitter
     if let Some(ref gt_config) = config.gitter {
-        if let Some(token) = read_token(&gt_config.token_env, "Gitter") {
+        if let Some(token) = read_token(&kernel, &gt_config.token_env, "Gitter") {
             let adapter = Arc::new(GitterAdapter::new(token, gt_config.room_id.clone()));
             adapters.push((adapter, gt_config.default_agent.clone()));
         }
@@ -1702,7 +1781,7 @@ pub async fn start_channel_bridge_with_config(
         let token = if nf_config.token_env.is_empty() {
             String::new()
         } else {
-            read_token(&nf_config.token_env, "ntfy").unwrap_or_default()
+            read_token(&kernel, &nf_config.token_env, "ntfy").unwrap_or_default()
         };
         let adapter = Arc::new(NtfyAdapter::new(
             nf_config.server_url.clone(),
@@ -1714,9 +1793,9 @@ pub async fn start_channel_bridge_with_config(
 
     // Gotify
     if let Some(ref gf_config) = config.gotify {
-        if let Some(app_token) = read_token(&gf_config.app_token_env, "Gotify (app)") {
+        if let Some(app_token) = read_token(&kernel, &gf_config.app_token_env, "Gotify (app)") {
             let client_token =
-                read_token(&gf_config.client_token_env, "Gotify (client)").unwrap_or_default();
+                read_token(&kernel, &gf_config.client_token_env, "Gotify (client)").unwrap_or_default();
             let adapter = Arc::new(GotifyAdapter::new(
                 gf_config.server_url.clone(),
                 app_token,
@@ -1728,7 +1807,7 @@ pub async fn start_channel_bridge_with_config(
 
     // Webhook
     if let Some(ref wh_config) = config.webhook {
-        if let Some(secret) = read_token(&wh_config.secret_env, "Webhook") {
+        if let Some(secret) = read_token(&kernel, &wh_config.secret_env, "Webhook") {
             let adapter = Arc::new(WebhookAdapter::new(
                 secret,
                 wh_config.listen_port,
@@ -1740,7 +1819,7 @@ pub async fn start_channel_bridge_with_config(
 
     // LinkedIn
     if let Some(ref li_config) = config.linkedin {
-        if let Some(token) = read_token(&li_config.access_token_env, "LinkedIn") {
+        if let Some(token) = read_token(&kernel, &li_config.access_token_env, "LinkedIn") {
             let adapter = Arc::new(LinkedInAdapter::new(
                 token,
                 li_config.organization_id.clone(),
@@ -1751,8 +1830,8 @@ pub async fn start_channel_bridge_with_config(
 
     // MQTT
     if let Some(ref mq_config) = config.mqtt {
-        let username = read_token(&mq_config.username_env, "MQTT (username)");
-        let password = read_token(&mq_config.password_env, "MQTT (password)");
+        let username = read_token(&kernel, &mq_config.username_env, "MQTT (username)");
+        let password = read_token(&kernel, &mq_config.password_env, "MQTT (password)");
         let adapter = Arc::new(MqttAdapter::new(
             mq_config.broker_url.clone(),
             mq_config.client_id.clone(),

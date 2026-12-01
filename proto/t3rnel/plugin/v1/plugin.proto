@@ -35,8 +35,8 @@ message PluginIdentity {
   string version = 2;
   // Manifest schema version the plugin was built against.
   string manifest_version = 3;
-  // SHA-256 (lowercase hex) of the manifest the core approved.
-  string manifest_digest = 4;
+  // SHA-512 (lowercase hex) of the manifest the core approved.
+  string manifest_sha512 = 4;
 }
 
 // Data classification of content crossing the contract (05 §14.10).
@@ -63,12 +63,12 @@ message Taint {
   repeated string derived_from = 4;
 }
 
-// A bounded byte/string payload. `sha256` lets the core store references and
+// A bounded byte/string payload. `sha512` lets the core store references and
 // hashes instead of content where labels apply (05 §14.2, 04 §15.1).
 message Payload {
   bytes data = 1;
-  // SHA-256 of `data`, lowercase hex; required when data is present.
-  string sha256 = 2;
+  // SHA-512 of `data`, lowercase hex; required when data is present.
+  string sha512 = 2;
   // Content type hint, e.g. "application/json", "text/plain".
   string content_type = 3;
   // Taint carried by this payload.
@@ -105,7 +105,7 @@ message HttpRequest {
   // Per-request timeout override in milliseconds (bounded by core policy).
   uint32 timeout_ms = 6;
   // When true the response body is returned inline; when false only
-  // status/headers/sha256 are returned (large or labelled responses).
+  // status/headers/sha512 are returned (large or labelled responses).
   bool return_body = 7;
 }
 
@@ -220,17 +220,17 @@ message SqlExecBatchResponse {
   repeated SqlResult results = 1;
 }
 
-// Blob storage for large/binary content; content-addressed by sha256.
+// Blob storage for large/binary content; content-addressed by sha512.
 message BlobPutRequest {
   PluginIdentity plugin = 1;
   string namespace = 2;
   Payload value = 3;
 }
-message BlobPutResponse { string sha256 = 1; uint64 size = 2; }
+message BlobPutResponse { string sha512 = 1; uint64 size = 2; }
 message BlobGetRequest {
   PluginIdentity plugin = 1;
   string namespace = 2;
-  string sha256 = 3;
+  string sha512 = 3;
 }
 message BlobGetResponse {
   bool found = 1;
@@ -704,7 +704,7 @@ message AuditEntry {
   // Outcome: "ok" | "denied" | "error" | "blocked".
   string outcome = 4;
   // Content hash when the entry refers to a payload.
-  string payload_sha256 = 5;
+  string payload_sha512 = 5;
   // Taint of the subject matter.
   Taint taint = 6;
   // Free-form structured metadata (references only).

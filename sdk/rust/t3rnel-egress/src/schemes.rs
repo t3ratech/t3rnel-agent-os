@@ -16,16 +16,17 @@
 //! | `header` | `Header-Name: value` |
 //! | `basic` | `username:password` (RFC 7617; an empty username is `:password`) |
 //! | `query-key` | `param_name=value` |
-//! | `hmac-sha256` | the shared key (first-party T3rnel services, see below) |
+//! | `hmac-sha512` | the shared key (first-party T3rnel services, see below) |
 
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::SCHEME_FORBIDDEN_HEADERS;
 
 type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
 
 /// The fixed scheme list. Mirrors `bridge::manifest::AuthScheme`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,11 +35,13 @@ pub enum Scheme {
     Header,
     Basic,
     QueryKey,
-    /// Request signing for **T3rnel's own services**: HMAC-SHA256 over
-    /// `METHOD \n path?query \n sha256(body) \n unix_timestamp`, sent as
+    /// HMAC-SHA-256 for third-party protocols that require that exact scheme.
+    HmacSha256,
+    /// Request signing for **T3rnel's own services**: HMAC-SHA-512 over
+    /// `METHOD \n path?query \n sha512(body) \n unix_timestamp`, sent as
     /// `X-T3rnel-Timestamp` and `X-T3rnel-Signature`. Third-party exchanges
     /// each define their own signing rules and need their own named scheme.
-    HmacSha256,
+    HmacSha512,
 }
 
 /// Apply `scheme` using `secret` to the request being forwarded.
@@ -128,6 +131,18 @@ pub(crate) fn apply_scheme_at(
             let payload = format!("{}\n{}\n{}\n{}", method, parsed.path_query, body_hash, unix_seconds);
             let mut mac =
                 HmacSha256::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
+            mac.update(payload.as_bytes());
+            headers.insert("X-T3rnel-Timestamp".into(), unix_seconds.to_string());
+            headers.insert(
+                "X-T3rnel-Signature".into(),
+                hex::encode(mac.finalize().into_bytes()),
+            );
+        }
+        Scheme::HmacSha512 => {
+            let body_hash = hex::encode(Sha512::digest(&*body));
+            let payload = format!("{}\n{}\n{}\n{}", method, parsed.path_query, body_hash, unix_seconds);
+            let mut mac =
+                HmacSha512::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
             mac.update(payload.as_bytes());
             headers.insert("X-T3rnel-Timestamp".into(), unix_seconds.to_string());
             headers.insert(

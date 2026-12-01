@@ -1,17 +1,17 @@
 //! Stateless session token authentication for the dashboard.
-//! Tokens are HMAC-SHA256 signed and contain username + expiry.
+//! Tokens are HMAC-SHA-512 signed and contain username + expiry.
 
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::Sha512;
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha512 = Hmac<Sha512>;
 
 /// Create a session token: base64(username:expiry_unix:hmac_hex)
 pub fn create_session_token(username: &str, secret: &str, ttl_hours: u64) -> String {
     use base64::Engine;
     let expiry = chrono::Utc::now().timestamp() + (ttl_hours as i64 * 3600);
     let payload = format!("{username}:{expiry}");
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC key");
+    let mut mac = HmacSha512::new_from_slice(secret.as_bytes()).expect("HMAC key");
     mac.update(payload.as_bytes());
     let signature = hex::encode(mac.finalize().into_bytes());
     base64::engine::general_purpose::STANDARD.encode(format!("{payload}:{signature}"))
@@ -55,7 +55,7 @@ pub fn verify_session_token(token: &str, secret: &str) -> Option<String> {
     }
 
     let payload = format!("{username}:{expiry_str}");
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;
+    let mut mac = HmacSha512::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(payload.as_bytes());
     let expected_sig = hex::encode(mac.finalize().into_bytes());
 
@@ -123,10 +123,10 @@ mod tests {
 
     #[test]
     fn test_rejects_non_argon2_hash() {
-        // A plain SHA256 hex string should no longer be accepted.
+        // A plain SHA-512 hex string should no longer be accepted.
         use sha2::Digest;
-        let sha256_hash = hex::encode(sha2::Sha256::digest(b"password"));
-        assert!(!verify_password("password", &sha256_hash));
+        let sha512_hash = hex::encode(sha2::Sha512::digest(b"password"));
+        assert!(!verify_password("password", &sha512_hash));
     }
 
     #[test]

@@ -330,6 +330,7 @@ fn lite_from_v1(m: &t3rnel_bridge::manifest::Manifest) -> PluginManifestLite {
             t3rnel_bridge::manifest::AuthScheme::Basic => "basic",
             t3rnel_bridge::manifest::AuthScheme::QueryKey => "query-key",
             t3rnel_bridge::manifest::AuthScheme::HmacSha256 => "hmac-sha256",
+            t3rnel_bridge::manifest::AuthScheme::HmacSha512 => "hmac-sha512",
         };
         lines.push(format!(
             "auth: {} via {} → {}",
@@ -382,7 +383,7 @@ fn lite_from_v1(m: &t3rnel_bridge::manifest::Manifest) -> PluginManifestLite {
         migrations: Vec::new(),
         permissions_summary: lines,
         entitlement_account: None,
-        files: Default::default(),
+        files_sha512: Default::default(),
         // Carry the signed permission detail the dispatch layer turns into
         // the plugin's PluginHostConfig — inside the signed manifest bytes.
         permissions: Some(crate::plugin_lifecycle::SignedPermissions {
@@ -399,6 +400,7 @@ fn lite_from_v1(m: &t3rnel_bridge::manifest::Manifest) -> PluginManifestLite {
                         t3rnel_bridge::manifest::AuthScheme::Basic => "basic",
                         t3rnel_bridge::manifest::AuthScheme::QueryKey => "query-key",
                         t3rnel_bridge::manifest::AuthScheme::HmacSha256 => "hmac-sha256",
+                        t3rnel_bridge::manifest::AuthScheme::HmacSha512 => "hmac-sha512",
                     };
                     crate::plugin_lifecycle::SignedAuthRule {
                         secret: r.secret.clone(),
@@ -510,7 +512,7 @@ pub fn build_package(src: &Path, dst: &Path) -> Result<PluginManifestLite, SignE
             migrations: Vec::new(),
             permissions_summary: permissions_summary(src_manifest),
             entitlement_account: None,
-            files: Default::default(),
+            files_sha512: Default::default(),
             // The lite package schema declares auth bindings and data
             // classes but no network hosts — egress stays empty (deny).
             permissions: Some(crate::plugin_lifecycle::SignedPermissions {

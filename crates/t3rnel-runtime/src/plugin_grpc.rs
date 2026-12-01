@@ -25,7 +25,7 @@
 //!
 //! - A plugin can only reach state inside its own install dir / plugin DB —
 //!   the per-plugin [`PluginHost`] is keyed by the signed manifest's id and
-//!   `manifest_digest` is verified against `manifest.json` when supplied.
+//!   `manifest_sha512` is verified against `manifest.json` when supplied.
 //! - Egress/auth/data-classes come from the *signed* manifest's
 //!   `permissions` block via [`crate::plugin_host::host_config_from_manifest`]
 //!   — a package signed before that block existed gets empty rules and
@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use prost::Message as _;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use tokio::sync::watch;
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
@@ -86,7 +86,7 @@ fn payload_to_bytes(p: Option<&pb::Payload>) -> Vec<u8> {
 
 fn bytes_to_payload(data: Vec<u8>, content_type: &str, taint: Option<pb::Taint>) -> pb::Payload {
     pb::Payload {
-        sha256: hex::encode(Sha256::digest(&data)),
+        sha512: hex::encode(Sha512::digest(&data)),
         data,
         content_type: content_type.to_string(),
         taint: Some(taint.unwrap_or_default()),
@@ -349,16 +349,16 @@ impl PluginDispatch {
         // When the caller asserts a manifest digest it must match the
         // installed (signed) manifest byte-for-byte.
         if let Some(digest) = identity.and_then(|i| {
-            if i.manifest_digest.is_empty() {
+            if i.manifest_sha512.is_empty() {
                 None
             } else {
-                Some(i.manifest_digest.clone())
+                Some(i.manifest_sha512.clone())
             }
         }) {
-            let actual = hex::encode(Sha256::digest(&manifest_bytes));
+            let actual = hex::encode(Sha512::digest(&manifest_bytes));
             if actual != digest {
                 return Err(Status::permission_denied(
-                    "manifest_digest does not match installed manifest",
+                    "manifest_sha512 does not match installed manifest",
                 ));
             }
         }
@@ -1028,12 +1028,12 @@ impl storage_server::Storage for PluginHostGrpc {
         let req = request.into_inner();
         let rt = self.runtime_for(&md, ident!(&req)).await?;
         let data = payload_to_bytes(req.value.as_ref());
-        let (sha256, size) = rt
+        let (sha512, size) = rt
             .host
             .storage
             .blob_put(&req.namespace, &data)
             .map_err(storage_err)?;
-        Ok(Response::new(BlobPutResponse { sha256, size }))
+        Ok(Response::new(BlobPutResponse { sha512, size }))
     }
 
     async fn blob_get(
@@ -1046,7 +1046,7 @@ impl storage_server::Storage for PluginHostGrpc {
         match rt
             .host
             .storage
-            .blob_get(&req.namespace, &req.sha256)
+            .blob_get(&req.namespace, &req.sha512)
             .map_err(storage_err)?
         {
             Some(data) => Ok(Response::new(BlobGetResponse {
@@ -2001,8 +2001,8 @@ impl audit_server::Audit for PluginHostGrpc {
             .await?;
         // References and hashes only — never content or secrets (05 §14.2).
         let detail = format!(
-            "subject={} outcome={} sha256={} taint={:?} meta={}",
-            entry.subject, entry.outcome, entry.payload_sha256, entry.taint, entry.metadata_json
+            "subject={} outcome={} sha512={} taint={:?} meta={}",
+            entry.subject, entry.outcome, entry.payload_sha512, entry.taint, entry.metadata_json
         );
         let audit_id = rt
             .host

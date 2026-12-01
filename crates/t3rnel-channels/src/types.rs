@@ -167,6 +167,33 @@ impl ChannelMessage {
     }
 }
 
+/// A platform interactive callback — a button click or similar control
+/// activation — delivered out-of-band from ordinary messages. Only adapters
+/// with an interactive surface (Slack `block_actions` today) emit these; the
+/// consumer is responsible for all authority checks before acting on them
+/// (comms spec §7.3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InteractiveEvent {
+    /// Platform user id of the actor (e.g. Slack `U…`).
+    pub user_id: String,
+    /// Conversation/channel the interaction happened in.
+    pub channel_id: String,
+    /// Workspace/team id when the platform scopes interactions to one.
+    #[serde(default)]
+    pub team_id: Option<String>,
+    /// The action identifier (e.g. `t3rnel_approval:approve`).
+    pub action_id: String,
+    /// Opaque value the sender attached to the control.
+    #[serde(default)]
+    pub value: String,
+    /// Timestamp of the message the control lives on, for receipts/updates.
+    #[serde(default)]
+    pub message_ts: Option<String>,
+    /// Platform raw payload, kept for forward compatibility.
+    #[serde(default)]
+    pub raw: serde_json::Value,
+}
+
 /// Agent lifecycle phase for UX indicators.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]

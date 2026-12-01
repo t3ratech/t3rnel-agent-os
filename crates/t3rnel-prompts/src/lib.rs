@@ -1,7 +1,7 @@
 //! Versioned prompt loader with frontmatter validation and A/B selection.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -22,9 +22,9 @@ pub enum PromptError {
 /// Version-pinning configuration: force a specific prompt SHA or version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinConfig {
-    /// If set, only this exact sha256 is ever served.
+    /// If set, only this exact sha512 is ever served.
     #[serde(default)]
-    pub sha256: Option<String>,
+    pub sha512: Option<String>,
     /// If set, only this exact version string is ever served.
     #[serde(default)]
     pub version: Option<String>,
@@ -92,12 +92,12 @@ pub struct PromptDocument {
     pub id: String,
     pub frontmatter: PromptFrontmatter,
     pub body: String,
-    pub sha256: String,
+    pub sha512: String,
 }
 
 impl PromptDocument {
     pub fn version_attribute(&self) -> String {
-        format!("{}@{}:{}", self.id, self.frontmatter.version, self.sha256)
+        format!("{}@{}:{}", self.id, self.frontmatter.version, self.sha512)
     }
 }
 
@@ -128,14 +128,14 @@ pub fn parse_prompt(
     });
     let variant = frontmatter.variant.as_deref().unwrap_or("A");
     let id = format!("{}/{}@{variant}", frontmatter.role, name);
-    let sha256 = hex::encode(Sha256::digest(content.as_bytes()));
+    let sha512 = hex::encode(Sha512::digest(content.as_bytes()));
 
     Ok(PromptDocument {
         path,
         id,
         frontmatter,
         body,
-        sha256,
+        sha512,
     })
 }
 
@@ -174,7 +174,7 @@ impl PromptCache {
         tracing::info!(
             prompt_id = %prompt.id,
             version = %prompt.frontmatter.version,
-            sha256 = %prompt.sha256,
+            sha512 = %prompt.sha512,
             task_id = task_id.unwrap_or("-"),
             "Prompt invoked"
         );
@@ -189,7 +189,7 @@ impl PromptCache {
             tracing::info!(
                 prompt_id = %prompt.id,
                 version = %prompt.frontmatter.version,
-                sha256 = %prompt.sha256,
+                sha512 = %prompt.sha512,
                 "Prompt rollback resolved"
             );
             Some(prompt)
@@ -218,7 +218,7 @@ pub fn select_variant(task_id: &str, name: &str, variants: &[String]) -> Option<
     }
     let mut sorted = variants.to_vec();
     sorted.sort();
-    let digest = Sha256::digest(format!("{task_id}:{name}").as_bytes());
+    let digest = Sha512::digest(format!("{task_id}:{name}").as_bytes());
     let mut bytes = [0_u8; 8];
     bytes.copy_from_slice(&digest[..8]);
     let index = (u64::from_be_bytes(bytes) as usize) % sorted.len();
@@ -445,7 +445,7 @@ Implement the task.
         assert_eq!(prompt.frontmatter.version, "1.2.3");
         assert_eq!(prompt.frontmatter.model_hints, vec!["default"]);
         assert_eq!(prompt.body.trim(), "# Coder\n\nImplement the task.");
-        assert_eq!(prompt.sha256.len(), 64);
+        assert_eq!(prompt.sha512.len(), 128);
         assert!(prompt
             .version_attribute()
             .starts_with("coder/system@B@1.2.3:"));
@@ -487,7 +487,7 @@ Implement the task.
         cache.prompts.insert(prompt.id.clone(), prompt);
         let rolled = cache.get_at_version("coder/system@B", "1.2.3");
         assert!(rolled.is_some());
-        assert_eq!(rolled.unwrap().sha256.len(), 64);
+        assert_eq!(rolled.unwrap().sha512.len(), 128);
     }
 
     #[test]
@@ -573,7 +573,7 @@ role: tester
 name: ab-demo
 eval_set: smoke
 pin_config:
-  sha256: abc123
+  sha512: abc123
   reason: baseline
 ab_test:
   active: true
@@ -587,7 +587,7 @@ body here
         assert_eq!(prompt.frontmatter.version, "2.0.0");
         assert!(prompt.frontmatter.pin_config.is_some());
         assert_eq!(
-            prompt.frontmatter.pin_config.as_ref().unwrap().sha256,
+            prompt.frontmatter.pin_config.as_ref().unwrap().sha512,
             Some("abc123".to_string())
         );
         assert!(prompt.frontmatter.ab_test.as_ref().unwrap().active);

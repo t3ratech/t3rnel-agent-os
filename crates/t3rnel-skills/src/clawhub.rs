@@ -16,7 +16,7 @@ use crate::openclaw_compat;
 use crate::verify::{SkillVerifier, SkillWarning, WarningSeverity};
 use crate::SkillError;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
@@ -512,7 +512,7 @@ impl ClawHubClient {
     /// and a `SkillError::SecurityBlocked` is returned.
     ///
     /// Security pipeline:
-    /// 1. Download skill zip and compute SHA256
+    /// 1. Download skill zip and compute SHA-512
     /// 2. Detect format (SKILL.md vs package.json)
     /// 3. Convert to t3rnel manifest
     /// 4. Run manifest security scan
@@ -539,13 +539,13 @@ impl ClawHubClient {
             .await
             .map_err(|e| SkillError::Network(format!("Failed to read download body: {e}")))?;
 
-        // Step 1: SHA256 of downloaded content
-        let sha256 = {
-            let mut hasher = Sha256::new();
+        // Step 1: SHA-512 of downloaded content
+        let sha512 = {
+            let mut hasher = Sha512::new();
             hasher.update(&bytes);
             hex::encode(hasher.finalize())
         };
-        info!(slug, sha256 = %sha256, "Downloaded skill");
+        info!(slug, sha512 = %sha512, "Downloaded skill");
 
         // Codex Finding 1 (#1170 followup): extract into a private staging
         // directory and atomically rename into the final location only after

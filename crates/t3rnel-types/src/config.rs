@@ -1269,6 +1269,14 @@ pub struct KernelConfig {
     pub network: NetworkConfig,
     /// Channel bridge configuration (Telegram, etc.).
     pub channels: ChannelsConfig,
+    /// Install-time assistant identity — the single place a human-facing
+    /// name is configured (docs/plans/2026-12-01-comms-core-slack-directory.md §11).
+    #[serde(default)]
+    pub identity: IdentityConfig,
+    /// Conversations core configuration: operator allowlist and guest policy
+    /// for inbound channel messages (§6.2 of the same spec).
+    #[serde(default)]
+    pub conversations: ConversationsConfig,
     /// API authentication key. When set, all API endpoints (except /api/health)
     /// require a `Authorization: Bearer <key>` header.
     /// If empty, the API is unauthenticated (local development only).
@@ -1686,6 +1694,8 @@ impl Default for KernelConfig {
             memory: MemoryConfig::default(),
             network: NetworkConfig::default(),
             channels: ChannelsConfig::default(),
+            identity: IdentityConfig::default(),
+            conversations: ConversationsConfig::default(),
             api_key: String::new(),
             mode: KernelMode::default(),
             language: "en".to_string(),
@@ -2249,6 +2259,11 @@ pub struct SlackConfig {
     /// Whether to unfurl (expand previews for) links in messages (default: true).
     #[serde(default = "default_true")]
     pub unfurl_links: bool,
+    /// Stable role key (e.g. "orchestrator") resolving to the default agent.
+    /// Preferred over `default_agent`, which is a display name kept for
+    /// backward compatibility (comms spec §11.3).
+    #[serde(default)]
+    pub default_role: Option<String>,
 }
 
 impl Default for SlackConfig {
@@ -2262,8 +2277,209 @@ impl Default for SlackConfig {
             auto_thread_reply: true,
             thread_ttl_hours: 24,
             unfurl_links: true,
+            default_role: None,
         }
     }
+}
+
+/// Install-time assistant identity. `assistant_name` is the ONLY place the
+/// human-facing name is configured; everything else derives from it (§11).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdentityConfig {
+    /// What humans see (Slack display name, approval wording, prompts).
+    pub assistant_name: String,
+    /// Lowercase [a-z0-9-] slug used for `agent-<slug>` channel names.
+    pub assistant_slug: String,
+    /// Emoji or image URL shown beside the assistant's messages.
+    pub assistant_icon: String,
+    /// Former names that should still summon the assistant (rename appends).
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+impl Default for IdentityConfig {
+    fn default() -> Self {
+        Self {
+            assistant_name: "T3rnel".to_string(),
+            assistant_slug: "t3rnel".to_string(),
+            assistant_icon: ":robot_face:".to_string(),
+            aliases: Vec::new(),
+        }
+    }
+}
+
+/// One operator grant inside `[conversations.operators."<channel>"]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorGrant {
+    /// Stable operator id used in audit records (e.g. "owner").
+    pub operator_id: String,
+    /// Roles held on this channel, e.g. "commander", "approver".
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// Conversations core configuration (inbound authority, §6.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConversationsConfig {
+    /// When true, channel messages from senders not listed under
+    /// `[conversations.operators."<channel>"]` are treated as guests.
+    /// Channels with no operator table keep legacy behaviour (allow all —
+    /// the kernel RBAC layer still applies).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// channel-type ("slack", "telegram", …) → platform user id → grant.
+    #[serde(default)]
+    pub operators: HashMap<String, HashMap<String, OperatorGrant>>,
+    /// What a guest receives: "refuse" sends a fixed rate-limited notice,
+    /// "silent" drops the message entirely.
+    #[serde(default = "default_guest_policy")]
+    pub guest_policy: String,
+    /// Declarative outbound routes (§4.3). A producer cannot create routes;
+    /// only this config (or an installed signed pack) can.
+    #[serde(default)]
+    pub routes: Vec<ConvoRoute>,
+    /// Per-destination policy: visibility + data-class ceiling (§4.4).
+    /// Keyed by destination string, e.g. `"slack:#sys-alerts"`.
+    #[serde(default)]
+    pub destinations: HashMap<String, DestinationPolicy>,
+    /// Desired channel state for the directory reconciler (§5.3), keyed by
+    /// stable spec_key (e.g. `[conversations.channels."system.alerts"]`).
+    #[serde(default)]
+    pub channels: HashMap<String, DesiredChannel>,
+    /// Channel name (no `#`) that receives approval asks as Block Kit
+    /// messages with Approve/Reject buttons (comms spec §7.3). Typically
+    /// `sys-approvals` (`system.approvals` desired channel).
+    #[serde(default)]
+    pub approvals_channel: Option<String>,
+}
+
+fn default_guest_policy() -> String {
+    "refuse".to_string()
+}
+
+impl Default for ConversationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            operators: HashMap::new(),
+            guest_policy: default_guest_policy(),
+            routes: Vec::new(),
+            destinations: HashMap::new(),
+            channels: HashMap::new(),
+            approvals_channel: None,
+        }
+    }
+}
+
+/// How an envelope matching a route is delivered to its destination (§4.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteFormat {
+    /// Deliver every matching envelope immediately.
+    #[default]
+    Full,
+    /// Buffer and deliver as a periodic digest.
+    Digest,
+    /// Audit + dashboard only; no push to the chat destination.
+    Muted,
+}
+
+/// Match dimensions for a route. All set fields must match (§4.3).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouteMatch {
+    /// Only envelopes from this plugin id (e.g. "org.t3rnel.social").
+    pub source_plugin: Option<String>,
+    /// Only envelopes from an agent holding this role key.
+    pub source_agent_role: Option<String>,
+    /// Glob over `Envelope.kind` (e.g. "job.*", "alert").
+    pub kind: Option<String>,
+    /// Minimum severity ("debug"|"info"|"warn"|"error"|"critical").
+    pub min_severity: Option<String>,
+    /// Maximum data class this route may carry.
+    pub data_class_max: Option<String>,
+}
+
+/// One declarative route: `match` → `dest` in `format` (§4.3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConvoRoute {
+    /// Stable route name (used in audit records).
+    pub name: String,
+    #[serde(default, rename = "match")]
+    pub match_: RouteMatch,
+    /// Destination string, e.g. "slack:#sys-alerts", "whatsapp:operator",
+    /// "dashboard".
+    pub dest: String,
+    #[serde(default)]
+    pub format: RouteFormat,
+    /// Digest window for `format = "digest"`, e.g. "3h", "30m".
+    #[serde(default)]
+    pub digest_window: Option<String>,
+    /// Per-route outbound rate limit (messages/minute).
+    #[serde(default)]
+    pub rate_limit: Option<u32>,
+    /// Ordered fallback destinations tried when delivery fails (§4.3 rule 4).
+    #[serde(default)]
+    pub fallback: Vec<String>,
+}
+
+/// Visibility of a destination — drives the default data-class ceiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelVisibility {
+    #[default]
+    Public,
+    Private,
+}
+
+/// Per-destination policy (§4.4): the highest data class this place may
+/// receive. No explicit ceiling = derive from visibility.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DestinationPolicy {
+    #[serde(default)]
+    pub visibility: ChannelVisibility,
+    /// Explicit ceiling override, e.g. "personal", "financial".
+    pub ceiling: Option<String>,
+}
+
+/// One entry of desired channel state (§5.3), from operator config.
+/// `spec_key` is stable across renames; `name` is the channel name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesiredChannel {
+    /// Stable key, never the display name. When the entry lives under
+    /// `[conversations.channels.<key>]` the map key supplies it; this field
+    /// is only needed for `[[conversations.channels]]` array form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_key: Option<String>,
+    /// Remote channel name (e.g. "sys-alerts", "agent-t3rnel").
+    pub name: String,
+    /// Channel kind: "channel" | "topic" | "group" | "dm".
+    #[serde(default = "default_channel_kind")]
+    pub kind: String,
+    /// Public or private (§5.5).
+    #[serde(default)]
+    pub visibility: ChannelVisibility,
+    /// Free-text purpose recorded in the ledger.
+    #[serde(default)]
+    pub purpose: String,
+    /// Bot should join after ensuring existence.
+    #[serde(default = "default_true")]
+    pub auto_join: bool,
+    /// Owning namespace for plugin-requested channels.
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// Platform user ids invited at ensure time (e.g. the owner's Slack
+    /// `U…` on private channels — §5.7 rule 2). The bot is always a member;
+    /// this list is for humans who must be able to read the channel.
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+fn default_channel_kind() -> String {
+    "channel".to_string()
 }
 
 /// WhatsApp Cloud API channel adapter configuration.

@@ -12,6 +12,7 @@ t3rnel-kernel = { path = "../t3rnel-kernel" }
 t3rnel-runtime = { path = "../t3rnel-runtime" }
 t3rnel-memory = { path = "../t3rnel-memory" }
 t3rnel-channels = { path = "../t3rnel-channels" }
+t3rnel-conversations = { path = "../t3rnel-conversations" }
 t3rnel-wire = { path = "../t3rnel-wire" }
 t3rnel-skills = { path = "../t3rnel-skills" }
 t3rnel-hands = { path = "../t3rnel-hands" }

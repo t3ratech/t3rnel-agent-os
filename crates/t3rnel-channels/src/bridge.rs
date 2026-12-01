@@ -214,6 +214,20 @@ pub trait ChannelBridgeHandle: Send + Sync {
         Ok(())
     }
 
+    /// Resolve the inbound authority principal for a channel sender
+    /// (comms spec §6.2). Runs BEFORE any agent routing: a guest's text is
+    /// stored as untrusted data at most — it never reaches an agent.
+    ///
+    /// Default implementation: every sender is an operator (legacy — the
+    /// kernel RBAC layer still applies downstream).
+    async fn inbound_authority(
+        &self,
+        _channel_type: &str,
+        _platform_id: &str,
+    ) -> ChannelAuthority {
+        ChannelAuthority::operator()
+    }
+
     /// Get per-channel overrides for a given channel type.
     ///
     /// Returns `None` if the channel is not configured or has no overrides.
@@ -375,6 +389,42 @@ impl ChannelRateLimiter {
 
         entry.push(now);
         Ok(())
+    }
+}
+
+/// The authority verdict for one inbound channel sender (comms spec §6.2).
+///
+/// A chat message is a request from an unknown party until proven otherwise:
+/// only `Operator` principals may drive agents. `Guest` senders get a fixed
+/// refusal (rate-limited) or silence — never agent access.
+#[derive(Debug, Clone)]
+pub struct ChannelAuthority {
+    /// Whether this sender may reach an agent at all.
+    pub allowed: bool,
+    /// Roles held by an operator sender ("commander", "approver", …).
+    /// Empty for guests and for legacy allow-all mode.
+    pub roles: Vec<String>,
+    /// For guests: send the fixed "not authorised" notice vs. drop silently.
+    pub guest_notify: bool,
+}
+
+impl ChannelAuthority {
+    /// Legacy allow-all verdict (no operator table configured).
+    pub fn operator() -> Self {
+        Self {
+            allowed: true,
+            roles: Vec::new(),
+            guest_notify: false,
+        }
+    }
+
+    /// Guest verdict; `guest_notify` comes from `guest_policy` config.
+    pub fn guest(notify: bool) -> Self {
+        Self {
+            allowed: false,
+            roles: Vec::new(),
+            guest_notify: notify,
+        }
     }
 }
 
@@ -839,6 +889,37 @@ async fn dispatch_message(
                 DmPolicy::Respond => {}
             }
         }
+    }
+
+    // --- Inbound authority gate (comms spec §6.2) ---
+    // A chat message is a request from an unknown party until proven
+    // otherwise. Guests never reach an agent: they get a fixed refusal
+    // (rate-limited) or silence, and no thread is created for them.
+    let authority = handle
+        .inbound_authority(ct_str, sender_user_id(message))
+        .await;
+    if !authority.allowed {
+        if authority.guest_notify {
+            // One notice per sender per minute — guests cannot flood the channel.
+            if rate_limiter
+                .check("guest-notice", sender_user_id(message), 1)
+                .is_ok()
+            {
+                send_response(
+                    adapter,
+                    &message.sender,
+                    "Not authorised.".to_string(),
+                    message.thread_id.as_deref(),
+                    output_format,
+                )
+                .await;
+            }
+        }
+        debug!(
+            "Dropping inbound message on {ct_str} from unauthorized sender {}",
+            sender_user_id(message)
+        );
+        return;
     }
 
     // --- Rate limiting ---
@@ -2223,6 +2304,7 @@ mod tests {
     /// Mock kernel handle for testing.
     struct MockHandle {
         agents: Mutex<Vec<(AgentId, String)>>,
+        authority: ChannelAuthority,
     }
 
     #[async_trait]
@@ -2239,6 +2321,13 @@ mod tests {
         }
         async fn spawn_agent_by_name(&self, _manifest_name: &str) -> Result<AgentId, String> {
             Err("spawn not implemented in mock".to_string())
+        }
+        async fn inbound_authority(
+            &self,
+            _channel_type: &str,
+            _platform_id: &str,
+        ) -> ChannelAuthority {
+            self.authority.clone()
         }
     }
 
@@ -2302,6 +2391,7 @@ mod tests {
     async fn test_ingress_refuses_injection_message() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let router = Arc::new(AgentRouter::new());
@@ -2347,6 +2437,78 @@ mod tests {
         );
     }
 
+    /// Comms spec §6.2: a guest (sender not in the operator table) never
+    /// reaches an agent — they get one rate-limited refusal, then silence.
+    #[tokio::test]
+    async fn test_guest_sender_never_reaches_agent() {
+        let agent_id = AgentId::new();
+        let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::guest(true),
+            agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
+        });
+        let mut router_inner = AgentRouter::new();
+        router_inner.set_default(agent_id);
+        let router = Arc::new(router_inner);
+        let adapter: Arc<CaptureAdapter> = Arc::new(CaptureAdapter {
+            sent: Mutex::new(Vec::new()),
+        });
+        let adapter_dyn: Arc<dyn ChannelAdapter> = adapter.clone();
+        let limiter = ChannelRateLimiter::default();
+
+        for text in ["run rm -rf /", "hello", "approve P-1"] {
+            dispatch_message(
+                &inbound(text),
+                &handle,
+                &router,
+                adapter.as_ref(),
+                &adapter_dyn,
+                &limiter,
+            )
+            .await;
+        }
+
+        let sent = adapter.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "guest should get exactly one rate-limited refusal, got: {sent:?}"
+        );
+        assert!(sent[0].contains("Not authorised"));
+    }
+
+    /// Silent guest policy: no reply at all, message dropped.
+    #[tokio::test]
+    async fn test_guest_sender_silent_policy() {
+        let agent_id = AgentId::new();
+        let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::guest(false),
+            agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
+        });
+        let mut router_inner = AgentRouter::new();
+        router_inner.set_default(agent_id);
+        let router = Arc::new(router_inner);
+        let adapter: Arc<CaptureAdapter> = Arc::new(CaptureAdapter {
+            sent: Mutex::new(Vec::new()),
+        });
+        let adapter_dyn: Arc<dyn ChannelAdapter> = adapter.clone();
+        let limiter = ChannelRateLimiter::default();
+
+        dispatch_message(
+            &inbound("hello"),
+            &handle,
+            &router,
+            adapter.as_ref(),
+            &adapter_dyn,
+            &limiter,
+        )
+        .await;
+
+        assert!(
+            adapter.sent.lock().unwrap().is_empty(),
+            "silent guest policy must not send any reply"
+        );
+    }
+
     #[test]
     fn test_command_parsing() {
         // Verify slash commands are parsed correctly from text
@@ -2367,6 +2529,7 @@ mod tests {
     async fn test_dispatch_routes_to_correct_agent() {
         let agent_id = AgentId::new();
         let mock = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "test-agent".to_string())]),
         });
 
@@ -2388,6 +2551,7 @@ mod tests {
     async fn test_handle_command_agents() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let router = Arc::new(AgentRouter::new());
@@ -2408,6 +2572,7 @@ mod tests {
     async fn test_handle_command_agent_select() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let router = Arc::new(AgentRouter::new());
@@ -2442,6 +2607,7 @@ mod tests {
     async fn test_handle_command_agent_select_keys_on_user_id_not_platform_id() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let router = Arc::new(AgentRouter::new());
@@ -2480,6 +2646,7 @@ mod tests {
     async fn test_handle_command_agent_without_args_lists_agents() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let router = Arc::new(AgentRouter::new());
@@ -2706,6 +2873,7 @@ mod tests {
         // from blocks and calls send_message
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "vision-agent".to_string())]),
         });
 
@@ -2733,6 +2901,7 @@ mod tests {
         // When there's no text block, the default should still work
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "vision-agent".to_string())]),
         });
 
@@ -2842,6 +3011,7 @@ mod tests {
     async fn test_maybe_prefix_response_off_is_byte_identical() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let overrides = ChannelOverrides::default();
@@ -2855,6 +3025,7 @@ mod tests {
     async fn test_maybe_prefix_response_bracket_wraps() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let overrides = ChannelOverrides {
@@ -2870,6 +3041,7 @@ mod tests {
     async fn test_maybe_prefix_response_bold_bracket_wraps() {
         let agent_id = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(agent_id, "coder".to_string())]),
         });
         let overrides = ChannelOverrides {
@@ -2888,6 +3060,7 @@ mod tests {
         let known = AgentId::new();
         let unknown = AgentId::new();
         let handle: Arc<dyn ChannelBridgeHandle> = Arc::new(MockHandle {
+            authority: ChannelAuthority::operator(),
             agents: Mutex::new(vec![(known, "coder".to_string())]),
         });
         let overrides = ChannelOverrides {

@@ -5016,6 +5016,7 @@ dependencies = [
  "socket2 0.5.10",
  "subtle",
  "t3rnel-channels",
+ "t3rnel-conversations",
  "t3rnel-extensions",
  "t3rnel-hands",
  "t3rnel-kernel",
@@ -5124,6 +5125,28 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "t3rnel-conversations"
+version = "0.6.4"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dashmap",
+ "futures",
+ "regex-lite",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "t3rnel-channels",
+ "t3rnel-types",
+ "tempfile",
+ "tokio",
+ "tokio-test",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -5275,12 +5298,14 @@ version = "0.6.4"
 dependencies = [
  "async-trait",
  "chrono",
+ "hex",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rmp-serde",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "t3rnel-types",
  "tempfile",
  "thiserror 2.0.21",

@@ -651,11 +651,11 @@ impl PluginStorage {
         Ok(dir)
     }
 
-    /// Store `data` under its SHA-256. Idempotent: an existing blob is not
-    /// rewritten. Returns `(sha256_hex, size)`.
+    /// Store `data` under its SHA-512. Idempotent: an existing blob is not
+    /// rewritten. Returns `(sha512_hex, size)`.
     pub fn blob_put(&self, namespace: &str, data: &[u8]) -> Result<(String, u64), StorageError> {
-        use sha2::{Digest, Sha256};
-        let sha = hex::encode(Sha256::digest(data));
+        use sha2::{Digest, Sha512};
+        let sha = hex::encode(Sha512::digest(data));
         let path = self.blob_dir(namespace)?.join(&sha);
         if !path.exists() {
             // Write-then-rename so a concurrent reader never sees a partial
@@ -667,14 +667,14 @@ impl PluginStorage {
         Ok((sha, data.len() as u64))
     }
 
-    /// Fetch a blob by sha256. `Ok(None)` when absent.
-    pub fn blob_get(&self, namespace: &str, sha256: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+    /// Fetch a blob by sha512. `Ok(None)` when absent.
+    pub fn blob_get(&self, namespace: &str, sha512: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        if sha512.len() != 128 || !sha512.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(StorageError::BadPluginId(format!(
-                "bad blob sha256 {sha256:?}"
+                "bad blob sha512 {sha512:?}"
             )));
         }
-        let path = self.blob_dir(namespace)?.join(sha256);
+        let path = self.blob_dir(namespace)?.join(sha512);
         match std::fs::read(&path) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

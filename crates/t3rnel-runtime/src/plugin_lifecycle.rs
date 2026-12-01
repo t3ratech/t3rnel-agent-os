@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::collections::BTreeMap;
 
 use crate::audit::{AuditAction, AuditLog};
@@ -61,11 +61,11 @@ pub fn dev_mode_banner(action: &str, plugin_id: &str, version: &str, signed: boo
 
 /// Filename of the per-install random key that anchors the plugin account
 /// fingerprint. Lives directly under the T3rnel home; the raw bytes are never
-/// exposed — only their SHA-256-derived fingerprint is compared.
+/// exposed — only their SHA-512-derived fingerprint is compared.
 const ACCOUNT_KEY_FILE: &str = "plugin-account.key";
 /// Domain separator so the fingerprint can never collide with other hashes
 /// of the same key material.
-const ACCOUNT_FP_DOMAIN: &str = "t3rnel-plugin-account-v1";
+const ACCOUNT_FP_DOMAIN: &str = "t3rnel-plugin-account-v2";
 
 /// Stable account/machine fingerprint for plugin entitlement binding.
 ///
@@ -99,7 +99,7 @@ pub fn local_plugin_account_fingerprint(home: &Path) -> Result<String, Lifecycle
         )));
     }
     let canon = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    let mut h = Sha256::new();
+    let mut h = Sha512::new();
     h.update(ACCOUNT_FP_DOMAIN.as_bytes());
     h.update(canon.to_string_lossy().as_bytes());
     h.update(&key);
@@ -137,13 +137,13 @@ pub struct PluginManifestLite {
     /// enforced even in dev mode.
     #[serde(default)]
     pub entitlement_account: Option<String>,
-    /// SHA-256 (hex) of every payload file in the package, keyed by its path
+    /// SHA-512 (hex) of every payload file in the package, keyed by its path
     /// relative to the package root. Because this map lives inside the signed
     /// manifest, the signature covers the binary: a swapped or added file no
     /// longer verifies. `manifest.json`, `signature.bin`, `signer.pub` and the
     /// plugin's own `data/` folder are not payload.
     #[serde(default)]
-    pub files: BTreeMap<String, String>,
+    pub files_sha512: BTreeMap<String, String>,
     /// The permission detail the dispatch layer needs to build the plugin's
     /// [`crate::plugin_host::PluginHostConfig`]: declared egress hosts, auth
     /// bindings and data classes. Carried inside the signed manifest so the
@@ -184,7 +184,7 @@ pub struct SignedPermissions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedAuthRule {
     pub secret: String,
-    /// "bearer" | "header" | "basic" | "query-key" | "hmac-sha256".
+    /// "bearer" | "header" | "basic" | "query-key" | "hmac-sha256" | "hmac-sha512".
     pub scheme: String,
     #[serde(default)]
     pub hosts: Vec<String>,
@@ -972,10 +972,10 @@ pub fn valid_entry_name(entry: &str) -> bool {
         && !META_FILES.contains(&entry)
 }
 
-fn hash_file(path: &Path) -> std::io::Result<String> {
+fn sha512_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut f = fs::File::open(path)?;
-    let mut h = Sha256::new();
+    let mut h = Sha512::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = f.read(&mut buf)?;
@@ -1024,7 +1024,7 @@ fn collect_payload(
             if ty.is_dir() {
                 walk(root, &path, skip_data, out)?;
             } else {
-                out.insert(rel, hash_file(&path)?);
+                out.insert(rel, sha512_file(&path)?);
             }
         }
         Ok(())
@@ -1044,7 +1044,7 @@ pub fn seal_package_files(pkg: &Path) -> Result<(), LifecycleError> {
     )
     .map_err(|e| LifecycleError::Manifest(e.to_string()))?;
     let files = collect_payload(pkg, false)?;
-    value["files"] =
+    value["files_sha512"] =
         serde_json::to_value(&files).map_err(|e| LifecycleError::Manifest(e.to_string()))?;
     fs::write(
         &path,
@@ -1080,20 +1080,20 @@ fn verify_payload(
         return Err(LifecycleError::MissingEntry(entry.to_string()));
     }
     let actual = collect_payload(dir, skip_data)?;
-    if !require_hashes && manifest.files.is_empty() {
+    if !require_hashes && manifest.files_sha512.is_empty() {
         return Ok(());
     }
-    if manifest.files.is_empty() {
+    if manifest.files_sha512.is_empty() {
         return Err(LifecycleError::Signature(
             "a signed manifest must list the hash of every payload file".into(),
         ));
     }
-    if !manifest.files.contains_key(entry) {
+    if !manifest.files_sha512.contains_key(entry) {
         return Err(LifecycleError::Signature(format!(
             "entry {entry:?} is not covered by the signed file list"
         )));
     }
-    for (name, want) in &manifest.files {
+    for (name, want) in &manifest.files_sha512 {
         match actual.get(name) {
             None => {
                 return Err(LifecycleError::Signature(format!(
@@ -1108,7 +1108,7 @@ fn verify_payload(
             Some(_) => {}
         }
     }
-    if let Some(extra) = actual.keys().find(|k| !manifest.files.contains_key(*k)) {
+    if let Some(extra) = actual.keys().find(|k| !manifest.files_sha512.contains_key(*k)) {
         return Err(LifecycleError::Signature(format!(
             "{extra:?} is in the package but not in the signed file list"
         )));
@@ -1210,7 +1210,7 @@ mod tests {
             }],
             permissions_summary: vec!["capability: fs.read".into(), "host: api.example.com".into()],
             entitlement_account: None,
-            files: Default::default(),
+            files_sha512: Default::default(),
             permissions: None,
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -1342,7 +1342,7 @@ mod tests {
             ],
             permissions_summary: vec![],
             entitlement_account: None,
-            files: Default::default(),
+            files_sha512: Default::default(),
             permissions: None,
         };
         fs::write(
@@ -1472,7 +1472,7 @@ mod tests {
             migrations: vec![],
             permissions_summary: vec![],
             entitlement_account: Some(entitlement.into()),
-            files: Default::default(),
+            files_sha512: Default::default(),
             permissions: None,
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
@@ -1551,7 +1551,7 @@ mod tests {
             local_plugin_account_fingerprint(home.path()).unwrap(),
             local_fp
         );
-        assert_ne!(local_fp.len(), 32); // hex sha256, not raw key bytes
+        assert_eq!(local_fp.len(), 128); // lowercase hex SHA-512 fingerprint
     }
 
     #[test]
@@ -1650,7 +1650,7 @@ mod tests {
         let pkg = make_pkg(src.path(), "org.test.nolist", "1.0.0", true);
         let mut v: serde_json::Value =
             serde_json::from_slice(&fs::read(pkg.join("manifest.json")).unwrap()).unwrap();
-        v["files"] = serde_json::json!({});
+        v["files_sha512"] = serde_json::json!({});
         fs::write(pkg.join("manifest.json"), serde_json::to_vec(&v).unwrap()).unwrap();
         resign(&pkg);
         let err = mgr.install(&pkg, &trusted()).unwrap_err();
