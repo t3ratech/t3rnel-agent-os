@@ -504,19 +504,45 @@ fn load_keyring_key() -> Result<Zeroizing<String>, String> {
 }
 
 /// Generate a machine-specific fingerprint for keyring obfuscation.
+///
+/// Must NOT depend on process env vars: `USER`/`USERNAME`/`HOSTNAME` are set
+/// in login shells but absent under systemd, so the same `.keyring` decoded
+/// to garbage in one context and the master key in another (the vault then
+/// reported "locked" depending on how the daemon was started). Derive from
+/// `/proc` instead, which is identical for every process on the machine.
 #[cfg(not(test))]
 fn machine_fingerprint() -> Vec<u8> {
     use sha2::Digest;
     let mut hasher = Sha512::new();
-    // Mix in username + hostname for basic machine binding
-    if let Ok(user) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
-        hasher.update(user.as_bytes());
-    }
-    if let Ok(host) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
-        hasher.update(host.as_bytes());
-    }
-    hasher.update(b"t3rnel-vault-v2");
+    hasher.update(local_uid().as_bytes());
+    hasher.update(b"@");
+    hasher.update(local_hostname().as_bytes());
+    hasher.update(b"t3rnel-vault-v3");
     hasher.finalize().to_vec()
+}
+
+/// Numeric uid of the current process — stable across env contexts.
+#[cfg(not(test))]
+fn local_uid() -> String {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l[4..].split_whitespace().next().map(|u| u.to_string()))
+        })
+        .filter(|u| !u.is_empty() && u.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// Kernel hostname — stable across env contexts.
+#[cfg(not(test))]
+fn local_hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[cfg(test)]
