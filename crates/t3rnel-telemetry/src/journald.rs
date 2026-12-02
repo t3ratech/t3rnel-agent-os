@@ -142,12 +142,58 @@ impl JournaldCollector {
     }
 }
 
+/// Remove ANSI escape sequences so level markers match regardless of
+/// color/tracing styling. Handles CSI (`ESC [ params final-byte`) and
+/// single-char escapes (`ESC <char>`); other bytes pass through.
+fn strip_ansi(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0x1b {
+            i += 1;
+            if i < b.len() && b[i] == b'[' {
+                i += 1;
+                // CSI: parameter/intermediate bytes until a final byte 0x40-0x7E.
+                while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                    i += 1;
+                }
+                i += 1; // consume final byte (or run off the end)
+            } else if i < b.len() {
+                i += 1; // two-byte escape like ESC ( B
+            }
+            continue;
+        }
+        // Copy one full UTF-8 char.
+        let ch_len = utf8_len(b[i]);
+        out.push_str(&s[i..(i + ch_len).min(s.len())]);
+        i += ch_len;
+    }
+    out
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >> 5 == 0b110 {
+        2
+    } else if first >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}
+
 /// Heuristic level classification for journal lines. Our Rust services log
 /// through tracing (`INFO`/`WARN`/`ERROR` tokens); Node/python services vary.
 /// Conservative: only upgrades on explicit markers, defaults to Info.
 pub fn classify_level(line: &str) -> t3rnel_conversations::Severity {
     use t3rnel_conversations::Severity;
-    let upper = line.to_ascii_uppercase();
+    // Strip ANSI SGR escapes first — tracing output is `\x1b[33m WARN\x1b[0m`,
+    // so " WARN " never matches the raw text and warn lines mentioning
+    // "error" in the message get upgraded to Error by the fallback below.
+    let clean = strip_ansi(line);
+    let upper = clean.to_ascii_uppercase();
     // Whole-word-ish markers first.
     for (marker, sev) in [
         ("CRITICAL", Severity::Critical),
@@ -165,7 +211,7 @@ pub fn classify_level(line: &str) -> t3rnel_conversations::Severity {
         }
     }
     // Common structured forms: "level=error", "level\":\"error", "ERROR]".
-    let lower = line.to_lowercase();
+    let lower = clean.to_lowercase();
     if lower.contains("level=error") || lower.contains("level\":\"error") || lower.contains("[error]") {
         return Severity::Error;
     }
@@ -179,4 +225,32 @@ pub fn classify_level(line: &str) -> t3rnel_conversations::Severity {
         return Severity::Warn;
     }
     Severity::Info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3rnel_conversations::Severity;
+
+    #[test]
+    fn ansi_wrapped_warn_stays_warn() {
+        // tracing emits `\x1b[33m WARN\x1b[0m` — without stripping, " WARN "
+        // never matches and the message's "error" text upgrades it to Error.
+        let line = "\u{1b}[2m2026-12-02T05:57:02Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m api.prompt: circuit breaker: error, opening circuit";
+        assert_eq!(classify_level(line), Severity::Warn);
+    }
+
+    #[test]
+    fn ansi_wrapped_error_is_error() {
+        let line = "\u{1b}[2m2026-12-02T05:57:02Z\u{1b}[0m \u{1b}[31m ERROR\u{1b}[0m api.prompt: something broke";
+        assert_eq!(classify_level(line), Severity::Error);
+    }
+
+    #[test]
+    fn plain_levels_still_classify() {
+        assert_eq!(classify_level("2026-01-01 INFO all good"), Severity::Info);
+        assert_eq!(classify_level("2026-01-01 WARN careful"), Severity::Warn);
+        assert_eq!(classify_level("2026-01-01 ERROR boom"), Severity::Error);
+        assert_eq!(classify_level("node: level=error request failed"), Severity::Error);
+    }
 }

@@ -228,7 +228,11 @@ async fn poll_once(
     if !resp.status().is_success() {
         return Err(format!("list HTTP {}", resp.status()));
     }
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("list json: {e}"))?;
+    let text = resp.text().await.map_err(|e| format!("list body: {e}"))?;
+    let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        let snippet: String = text.chars().take(120).collect();
+        format!("list json: {e} body={snippet:?}")
+    })?;
     let rows = body["messages"].as_array().cloned().unwrap_or_default();
     let seen = state.seen_set();
 

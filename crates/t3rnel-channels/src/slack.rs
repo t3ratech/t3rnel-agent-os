@@ -154,7 +154,11 @@ impl SlackAdapter {
         Self {
             app_token: Zeroizing::new(app_token),
             bot_token: Zeroizing::new(bot_token),
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             allowed_channels,
             shutdown_tx: Arc::new(shutdown_tx),
             shutdown_rx,
