@@ -13,6 +13,7 @@ pub mod breaker;
 pub mod envelope;
 pub mod escape;
 pub mod ledger;
+pub mod lease;
 pub mod outbox;
 pub mod reconcile;
 pub mod router;
@@ -24,6 +25,7 @@ pub use envelope::{
     strip_ansi, DataClass, Envelope, Link, PayloadRef, Severity, Source, Trust, ENVELOPE_SCHEMA,
 };
 pub use ledger::{ChannelLedger, LedgerEntry};
+pub use lease::{InstanceLease, LeaseHolder, HEARTBEAT as LEASE_HEARTBEAT, LEASE_TTL};
 pub use outbox::{Outbox, OutboxEntry, OutboxState};
 pub use reconcile::{ReconcileAction, Reconciler};
 pub use router::{destination_ceiling, parse_destination, RouteTable};

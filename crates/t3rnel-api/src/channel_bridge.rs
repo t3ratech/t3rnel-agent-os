@@ -1138,6 +1138,73 @@ fn resolve_role_agent_name(kernel: &T3rnelKernel, role: &str) -> Option<String> 
 
 /// Start the channel bridge for all configured channels based on kernel config.
 ///
+/// Per-process comms lease state (§12.3): one `InstanceLease` + heartbeat
+/// task per home dir, held for the life of the daemon so channel reloads
+/// re-acquire the same instance instead of leaking tasks.
+static COMM_LEASES: std::sync::Mutex<
+    Option<
+        std::collections::HashMap<
+            std::path::PathBuf,
+            std::sync::Arc<t3rnel_conversations::InstanceLease>,
+        >,
+    >,
+> = std::sync::Mutex::new(None);
+
+/// This daemon's lease identity — stable for the process lifetime so a
+/// channel hot-reload re-acquires rather than contending with itself.
+fn comms_instance_id() -> String {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| format!("daemon-{}", uuid::Uuid::new_v4()))
+        .clone()
+}
+
+fn comms_host() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|h| h.trim().to_string())
+        .ok()
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "unknown-host".to_string())
+}
+
+/// Take the single-active comms lease before any channel adapter connects
+/// (§12.3). Returns `Err` when another live instance holds it — the caller
+/// must not start adapters. The heartbeat task keeps `heartbeat_at` fresh
+/// so a crashed daemon's lease expires after [`t3rnel_conversations::LEASE_TTL`].
+fn acquire_comms_lease(kernel: &Arc<t3rnel_kernel::T3rnelKernel>) -> Result<(), String> {
+    let home = kernel.config.home_dir.clone();
+    let db_path = home.join("conversations").join("conversations.db");
+    let mut guard = COMM_LEASES.lock().unwrap();
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    if !map.contains_key(&home) {
+        let lease = std::sync::Arc::new(
+            t3rnel_conversations::InstanceLease::open(&db_path, comms_instance_id(), comms_host())
+                .map_err(|e| format!("comms lease open failed: {e}"))?,
+        );
+        // Heartbeat for the process lifetime; aborts with the runtime.
+        let l = lease.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(t3rnel_conversations::LEASE_HEARTBEAT);
+            loop {
+                tick.tick().await;
+                l.heartbeat();
+            }
+        });
+        map.insert(home.clone(), lease);
+    }
+    // Acquire (or re-affirm) every call — a reload re-touches the row, and
+    // if our lease was somehow lost the error surfaces instead of silently
+    // attaching adapters alongside another live instance.
+    map.get(&home).unwrap().try_acquire().map_err(|h| {
+        format!(
+            "comms lease held by {}@{} (heartbeat {}s ago) — refusing to attach channel adapters",
+            h.instance_id,
+            h.host,
+            chrono::Utc::now().timestamp() - h.heartbeat_at
+        )
+    })
+}
+
 /// Returns `Some(BridgeManager)` if any channels were configured and started,
 /// or `None` if no channels are configured.
 pub async fn start_channel_bridge(kernel: Arc<T3rnelKernel>) -> Option<BridgeManager> {
@@ -1199,6 +1266,14 @@ pub async fn start_channel_bridge_with_config(
         || config.linkedin.is_some();
 
     if !has_any {
+        return (None, Vec::new());
+    }
+
+    // Single-active lease (§12.3): two daemons on one workspace would
+    // double-answer every event. Refuse to attach adapters while another
+    // live instance holds the comms lease.
+    if let Err(reason) = acquire_comms_lease(&kernel) {
+        warn!(%reason, "channel bridge not started");
         return (None, Vec::new());
     }
 
