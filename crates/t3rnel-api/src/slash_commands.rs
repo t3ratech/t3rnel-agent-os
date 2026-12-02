@@ -1,4 +1,6 @@
-//! Slack slash commands (§6.4): `/logs`, `/status`, `/mute`, `/ack`.
+//! Slack slash commands (§6.4): `/t3logs`, `/t3status`, `/t3mute`, `/t3ack`.
+//! Command names carry the `t3` prefix because Slack rejects workspace-wide
+//! collisions on bare names like `/status` and `/mute`.
 //!
 //! Socket Mode delivers `slash_commands` envelopes; the Slack adapter parses
 //! them into [`InteractiveEvent`]s with `action_id = "slash:<command>"`.
@@ -20,7 +22,7 @@ const LOG_LOOKBACK: &str = "2 hours ago";
 /// Slash commands are rate-limited (§6.4): at most this many per user per
 /// minute — they can fork journalctl and write state files.
 const MAX_COMMANDS_PER_MIN: usize = 10;
-/// `/ack` default suppression window.
+/// `/t3ack` default suppression window.
 const ACK_DEFAULT_TTL: chrono::Duration = chrono::Duration::hours(24);
 
 /// Entry point — called from the interactive handler for `slash:*` events.
@@ -44,12 +46,12 @@ pub async fn handle(ev: InteractiveEvent, kernel: &T3rnelKernel) {
 
     let args = ev.value.trim().to_string();
     let reply = match command.trim_start_matches('/').to_lowercase().as_str() {
-        "logs" => cmd_logs(&args).await,
-        "status" => cmd_status(kernel).await,
-        "mute" => cmd_mute(&args, kernel, &ev.user_id),
-        "ack" => cmd_ack(&args, kernel, &ev.user_id),
+        "t3logs" => cmd_logs(&args).await,
+        "t3status" => cmd_status(kernel).await,
+        "t3mute" => cmd_mute(&args, kernel, &ev.user_id),
+        "t3ack" => cmd_ack(&args, kernel, &ev.user_id),
         _ => format!(
-            "Unknown command `/{command}`. Available: `/logs <source> [lines] [level]`, `/status`, `/mute`, `/ack`."
+            "Unknown command `/{command}`. Available: `/t3logs <source> [lines] [level]`, `/t3status`, `/t3mute`, `/t3ack`."
         ),
     };
     respond(&response_url, &reply).await;
@@ -91,12 +93,12 @@ async fn respond(response_url: &str, text: &str) {
     }
 }
 
-/// `/logs <source> [lines] [level]` — last N warn+ lines for a journald
+/// `/t3logs <source> [lines] [level]` — last N warn+ lines for a journald
 /// unit, scrubbed, ephemeral (§6.4, §8.6).
 async fn cmd_logs(args: &str) -> String {
     let mut parts = args.split_whitespace();
     let Some(source) = parts.next() else {
-        return "Usage: `/logs <source> [lines] [level]` — e.g. `/logs t3rnel-daemon 30 error`."
+        return "Usage: `/t3logs <source> [lines] [level]` — e.g. `/t3logs t3rnel-daemon 30 error`."
             .to_string();
     };
     let lines: usize = parts
@@ -170,7 +172,7 @@ async fn cmd_logs(args: &str) -> String {
     reply
 }
 
-/// `/status` — daemon + pending approvals + outbox snapshot (§6.4).
+/// `/t3status` — daemon + pending approvals + outbox snapshot (§6.4).
 async fn cmd_status(kernel: &T3rnelKernel) -> String {
     let pending = pending_actions::list_pending()
         .into_iter()
@@ -186,9 +188,9 @@ async fn cmd_status(kernel: &T3rnelKernel) -> String {
     )
 }
 
-/// `/mute <route> <duration>` — suppress deliveries for a route until the
+/// `/t3mute <route> <duration>` — suppress deliveries for a route until the
 /// duration expires (§6.4). Route name, `platform:#channel` dest, or bare
-/// `#channel` all work. `/mute` alone lists active route silences.
+/// `#channel` all work. `/t3mute` alone lists active route silences.
 fn cmd_mute(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
     let store = silence_store(kernel);
     let mut parts = args.split_whitespace();
@@ -200,7 +202,7 @@ fn cmd_mute(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
             .map(|e| format!("`{}` until {}", e.key, e.until.format("%H:%MZ")))
             .collect();
         return if active.is_empty() {
-            "No active route mutes. Usage: `/mute <route> <duration>` — e.g. `/mute jobs 2h`.".into()
+            "No active route mutes. Usage: `/t3mute <route> <duration>` — e.g. `/t3mute jobs 2h`.".into()
         } else {
             format!("*Muted routes*\n{}", active.join("\n"))
         };
@@ -208,7 +210,7 @@ fn cmd_mute(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
     let duration_arg = parts.next().unwrap_or("");
     let Some(ttl) = parse_duration_arg(duration_arg) else {
         return format!(
-            "Usage: `/mute <route> <duration>` — e.g. `/mute {route} 2h`. Duration: `30m`, `2h`, `1d` (`90s` ok)."
+            "Usage: `/t3mute <route> <duration>` — e.g. `/t3mute {route} 2h`. Duration: `30m`, `2h`, `1d` (`90s` ok)."
         );
     };
     let key = format!("route:{route}");
@@ -220,14 +222,14 @@ fn cmd_mute(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
     )
 }
 
-/// `/ack <signature> [duration]` — acknowledge a telemetry alert signature
+/// `/t3ack <signature> [duration]` — acknowledge a telemetry alert signature
 /// so it stops re-firing for the window (§6.4). The signature is the
 /// normalized text shown in the alert title. Default window 24h; a trailing
 /// `30m`/`2h`/`1d` overrides it.
 fn cmd_ack(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
     let trimmed = args.trim();
     if trimmed.is_empty() {
-        return "Usage: `/ack <signature> [duration]` — e.g. `/ack \"error connecting to db\" 4h`.".into();
+        return "Usage: `/t3ack <signature> [duration]` — e.g. `/t3ack \"error connecting to db\" 4h`.".into();
     }
     // A trailing unit-suffixed token is the duration override; anything
     // else is part of the signature (signatures may contain spaces).
@@ -238,7 +240,7 @@ fn cmd_ack(args: &str, kernel: &T3rnelKernel, user: &str) -> String {
         _ => (trimmed.to_string(), ACK_DEFAULT_TTL),
     };
     if signature.is_empty() {
-        return "Usage: `/ack <signature> [duration]`.".into();
+        return "Usage: `/t3ack <signature> [duration]`.".into();
     }
     let key = format!("sig:{signature}");
     let entry = silence_store(kernel).add(&key, ttl, user, "");
