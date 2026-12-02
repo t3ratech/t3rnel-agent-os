@@ -134,6 +134,10 @@ pub struct SlackAdapter {
     interactive_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<InteractiveEvent>>>>,
     /// name/id → channel id cache for outbound posts by name.
     channel_id_cache: DashMap<String, String>,
+    /// Logical thread keys (e.g. `moltbook:post:123`) → Slack `ts` of the
+    /// parent message, per channel. Lets producers thread replies under a
+    /// post without knowing Slack's timestamp format.
+    logical_threads: DashMap<String, String>,
 }
 
 impl SlackAdapter {
@@ -166,6 +170,7 @@ impl SlackAdapter {
             interactive_tx,
             interactive_rx: Arc::new(tokio::sync::Mutex::new(Some(interactive_rx))),
             channel_id_cache: DashMap::new(),
+            logical_threads: DashMap::new(),
         }
     }
 
@@ -412,13 +417,17 @@ impl SlackAdapter {
     }
 
     /// Send a message to a Slack channel via chat.postMessage.
+    /// Returns the `ts` of the first chunk — callers threading follow-ups
+    /// need it. Slack API errors are propagated so the outbox can retry
+    /// instead of recording a phantom delivery.
     async fn api_send_message(
         &self,
         channel_id: &str,
         text: &str,
         thread_ts: Option<&str>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         let chunks = split_message(text, SLACK_MSG_LIMIT);
+        let mut first_ts: Option<String> = None;
 
         for chunk in chunks {
             let mut body = serde_json::json!({
@@ -452,10 +461,22 @@ impl SlackAdapter {
 
             if resp["ok"].as_bool() != Some(true) {
                 let err = resp["error"].as_str().unwrap_or("unknown");
-                warn!("Slack chat.postMessage failed: {err}");
+                return Err(format!("slack chat.postMessage: {err}").into());
+            }
+            if first_ts.is_none() {
+                first_ts = resp["ts"].as_str().map(str::to_string);
             }
         }
-        Ok(())
+        Ok(first_ts)
+    }
+
+    /// Look up the Slack `ts` previously bound to a logical thread key
+    /// (e.g. `moltbook:post:42`) in this channel. `None` means the caller
+    /// should post top-level and bind the returned ts itself.
+    fn logical_thread_ts(&self, channel_id: &str, thread_key: &str) -> Option<String> {
+        self.logical_threads
+            .get(&format!("{channel_id}|{thread_key}"))
+            .map(|v| v.clone())
     }
 }
 
@@ -776,15 +797,11 @@ impl ChannelAdapter for SlackAdapter {
         content: ChannelContent,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let channel_id = &user.platform_id;
-        match content {
-            ChannelContent::Text(text) => {
-                self.api_send_message(channel_id, &text, None).await?;
-            }
-            _ => {
-                self.api_send_message(channel_id, "(Unsupported content type)", None)
-                    .await?;
-            }
-        }
+        let text = match content {
+            ChannelContent::Text(text) => text,
+            _ => "(Unsupported content type)".to_string(),
+        };
+        self.api_send_message(channel_id, &text, None).await?;
         Ok(())
     }
 
@@ -794,15 +811,28 @@ impl ChannelAdapter for SlackAdapter {
         content: ChannelContent,
         thread_id: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let channel_id = &user.platform_id;
-        match content {
-            ChannelContent::Text(text) => {
-                self.api_send_message(channel_id, &text, Some(thread_id))
-                    .await?;
-            }
-            _ => {
-                self.api_send_message(channel_id, "(Unsupported content type)", Some(thread_id))
-                    .await?;
+        let channel_id = user.platform_id.as_str();
+        let text = match content {
+            ChannelContent::Text(text) => text,
+            _ => "(Unsupported content type)".to_string(),
+        };
+        // `thread_id` may be a raw Slack ts or a logical key; a logical key
+        // with no mapped parent posts top-level and becomes the parent.
+        let is_raw_ts = thread_id
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        let thread_ts = if is_raw_ts {
+            Some(thread_id.to_string())
+        } else {
+            self.logical_thread_ts(channel_id, thread_id)
+        };
+        let sent_ts = self
+            .api_send_message(channel_id, &text, thread_ts.as_deref())
+            .await?;
+        if !is_raw_ts {
+            if let Some(ts) = sent_ts {
+                self.logical_threads
+                    .insert(format!("{channel_id}|{thread_id}"), ts);
             }
         }
         Ok(())

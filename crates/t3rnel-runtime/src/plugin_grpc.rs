@@ -259,6 +259,8 @@ pub trait CommsEmitPort: Send + Sync {
         title: &str,
         body: &str,
         link: &str,
+        kind: Option<&str>,
+        thread_key: Option<&str>,
     );
 
     /// `comms.publish.post` (spec §9): request approval to post `body` to an
@@ -2022,6 +2024,8 @@ impl notify_server::Notify for PluginHostGrpc {
             "title": req.title,
             "body": req.body,
             "link": req.link,
+            "kind": req.kind,
+            "thread_key": req.thread_key,
         })
         .to_string();
         svc.enqueue("plugin", &message_ref).map_err(storage_err)?;
@@ -2030,14 +2034,25 @@ impl notify_server::Notify for PluginHostGrpc {
         // plugin chooses neither destination nor identity; routes decide.
         if let Some(port) = self.dispatch.inner.comms_emit.get().cloned() {
             let plugin_id = rt.plugin_id.clone();
-            let (level, title, body, link) = (
+            let (level, title, body, link, kind, thread_key) = (
                 req.level.clone(),
                 req.title.clone(),
                 req.body.clone(),
                 req.link.clone(),
+                req.kind.clone(),
+                req.thread_key.clone(),
             );
             tokio::spawn(async move {
-                port.emit_notice(&plugin_id, &level, &title, &body, &link).await;
+                port.emit_notice(
+                    &plugin_id,
+                    &level,
+                    &title,
+                    &body,
+                    &link,
+                    (!kind.is_empty()).then_some(kind.as_str()),
+                    (!thread_key.is_empty()).then_some(thread_key.as_str()),
+                )
+                .await;
             });
         }
         let notice_id = uuid::Uuid::new_v4().to_string();

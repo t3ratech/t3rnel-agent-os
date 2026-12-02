@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use t3rnel_conversations::{DataClass, Envelope, Severity, Source, Trust};
 use t3rnel_types::config::{TelemetryConfig, TelemetryRule as ConfigRule};
-use tracing::warn;
+use tracing::debug;
 
 /// One collected log line, pre-envelope.
 #[derive(Debug, Clone)]
@@ -129,7 +129,7 @@ impl TelemetryService {
             }
         }
         if line_count >= self.max_lines_per_tick && lines.iter().any(|l| l.severity >= Severity::Warn) {
-            warn!("telemetry: line-envelope cap hit; some warn+ lines not emitted");
+            debug!("telemetry: line-envelope cap hit; some warn+ lines not emitted");
         }
         out
     }

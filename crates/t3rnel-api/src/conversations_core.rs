@@ -507,6 +507,8 @@ impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
         title: &str,
         body: &str,
         link: &str,
+        kind: Option<&str>,
+        thread_key: Option<&str>,
     ) {
         let severity = match level {
             "warning" => Severity::Warn,
@@ -515,11 +517,38 @@ impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
             "action-required" | "action_required" => Severity::Error,
             _ => Severity::Info,
         };
-        let mut env = Envelope::new(Source::Plugin(plugin_id.to_string()), "plugin.notify");
+        // Kind override is route-matched like any envelope kind; only a
+        // conservative charset is accepted so a plugin can't smuggle
+        // glob-matching tricks into routing.
+        let kind = kind
+            .map(|k| {
+                k.chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '*'))
+                    .take(80)
+                    .collect::<String>()
+            })
+            .filter(|k| !k.is_empty());
+        let mut env = Envelope::new(
+            Source::Plugin(plugin_id.to_string()),
+            kind.unwrap_or_else(|| "plugin.notify".to_string()),
+        );
         env.severity = severity;
         env.title = title.chars().take(120).collect();
         env.body = body.chars().take(3500).collect();
-        env.data_class = DataClass::PluginPrivate;
+        // moltbook.* events carry already-public post content (the plugin
+        // published them publicly), so they may reach the public #moltbook
+        // channel; everything else stays plugin-private.
+        env.data_class = if env.kind.starts_with("moltbook.") {
+            DataClass::Public
+        } else {
+            DataClass::PluginPrivate
+        };
+        if let Some(tk) = thread_key {
+            let tk: String = tk.chars().take(200).collect();
+            if !tk.trim().is_empty() {
+                env.thread_key = Some(tk);
+            }
+        }
         if !link.trim().is_empty() {
             env.links.push(Link {
                 label: "open".to_string(),

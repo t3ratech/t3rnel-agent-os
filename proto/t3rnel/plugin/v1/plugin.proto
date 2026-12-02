@@ -686,6 +686,13 @@ message NotifyRequest {
   string body = 4;
   // Optional deep link into the dashboard.
   string link = 5;
+  // Optional envelope kind override for the conversations pipeline
+  // (e.g. "moltbook.post"). Empty keeps the default "plugin.notify".
+  // Routes still decide the destination — the plugin cannot address one.
+  string kind = 6;
+  // Optional logical thread key (e.g. "moltbook:post:42") so follow-up
+  // notices thread under the first message on threaded platforms.
+  string thread_key = 7;
 }
 message NotifyResponse { string notice_id = 1; }
 
