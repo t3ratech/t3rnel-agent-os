@@ -58,6 +58,9 @@ impl ChannelSender for KernelChannelSender {
         text: &str,
         thread_key: Option<&str>,
     ) -> Result<String, SendError> {
+        if platform == "whatsapp" {
+            return self.deliver_whatsapp(target, text).await;
+        }
         let recipient = if platform == "slack" && target.starts_with('#') {
             self.resolve_slack_channel(&target[1..]).await?
         } else {
@@ -85,6 +88,54 @@ impl ChannelSender for KernelChannelSender {
 }
 
 impl KernelChannelSender {
+    /// WhatsApp delivery via the local gateway (`whatsapp-gateway` on :3009).
+    /// Target "operator"/"owner"/"" posts to `/notify` (gateway resolves the
+    /// owner JID itself); anything else is treated as a phone/JID and sent
+    /// through `/message/send`. Same trust boundary the Python producers use.
+    async fn deliver_whatsapp(&self, target: &str, text: &str) -> Result<String, SendError> {
+        let gateway = std::env::var("WHATSAPP_WEB_GATEWAY_URL")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                std::env::var("T3RNEL_WHATSAPP_GATEWAY")
+                    .ok()
+                    .filter(|u| !u.is_empty())
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:3009".to_string());
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| SendError::retryable(format!("whatsapp client: {e}"), None))?;
+        let (path, body) = if matches!(target, "" | "operator" | "owner") {
+            ("/notify", serde_json::json!({ "text": text }))
+        } else {
+            (
+                "/message/send",
+                serde_json::json!({ "to": target, "text": text }),
+            )
+        };
+        let resp = client
+            .post(format!("{}{}", gateway.trim_end_matches('/'), path))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| {
+                SendError::retryable(format!("whatsapp gateway unreachable: {e}"), None)
+            })?;
+        if resp.status().is_success() {
+            Ok(format!("whatsapp:{target} ts={}", chrono::Utc::now().timestamp()))
+        } else {
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            let msg = format!("whatsapp gateway HTTP {status}: {}", &detail[..detail.len().min(200)]);
+            if status.is_client_error() {
+                Err(SendError::permanent(msg))
+            } else {
+                Err(SendError::retryable(msg, None))
+            }
+        }
+    }
+
     /// Resolve `#name` → Slack channel id via directory list + cache.
     async fn resolve_slack_channel(&self, name: &str) -> Result<String, SendError> {
         if let Some(id) = self.name_cache.get(name) {

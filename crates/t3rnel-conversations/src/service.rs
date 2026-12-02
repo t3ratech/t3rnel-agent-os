@@ -109,8 +109,37 @@ pub struct ConversationsService {
     breakers: BreakerRegistry,
     sender: Arc<dyn ChannelSender>,
     audit: Mutex<Vec<AuditRecord>>,
-    /// Digest buffer: route name → envelopes awaiting the window flush.
-    digests: Mutex<std::collections::HashMap<String, Vec<Envelope>>>,
+    /// Digest buffer keyed by destination — one digest per destination per
+    /// window, regardless of how many routes feed it.
+    digests: Mutex<std::collections::HashMap<String, DigestBuffer>>,
+}
+
+/// Envelopes buffered for one destination awaiting the digest window flush.
+struct DigestBuffer {
+    envelopes: Vec<Envelope>,
+    /// Shortest window contributed by any matching route (min wins).
+    window: Duration,
+    /// Route name of the first contributor (audit/outbox label).
+    route: String,
+    started: DateTime<Utc>,
+}
+
+/// Parse a `digest_window` config string ("30s", "15m", "3h", "1d") into a
+/// Duration. Missing/unparseable → 1 hour default.
+fn parse_digest_window(spec: Option<&str>) -> Duration {
+    let Some(s) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Duration::from_secs(3600);
+    };
+    let (num, mult) = match s.chars().last() {
+        Some('s') => (&s[..s.len() - 1], 1u64),
+        Some('m') => (&s[..s.len() - 1], 60),
+        Some('h') => (&s[..s.len() - 1], 3600),
+        Some('d') => (&s[..s.len() - 1], 86400),
+        _ => (s, 3600),
+    };
+    num.parse::<u64>()
+        .map(|n| Duration::from_secs(n.saturating_mul(mult)))
+        .unwrap_or_else(|_| Duration::from_secs(3600))
 }
 
 impl ConversationsService {
@@ -209,7 +238,7 @@ impl ConversationsService {
                     continue;
                 }
                 RouteFormat::Digest => {
-                    self.buffer_digest(&route.name, env.clone());
+                    self.buffer_digest(route, env.clone());
                     deliveries.push(DeliveryOutcome {
                         route: route.name.clone(),
                         dest: route.dest.clone(),
@@ -359,19 +388,83 @@ impl ConversationsService {
         }
     }
 
-    fn buffer_digest(&self, route: &str, env: Envelope) {
+    fn buffer_digest(&self, route: &t3rnel_types::config::ConvoRoute, env: Envelope) {
+        let window = parse_digest_window(route.digest_window.as_deref());
         let mut d = self.digests.lock().unwrap();
-        d.entry(route.to_string()).or_default().push(env);
+        let buf = d.entry(route.dest.clone()).or_insert_with(|| DigestBuffer {
+            envelopes: Vec::new(),
+            window,
+            route: route.name.clone(),
+            started: Utc::now(),
+        });
+        if window < buf.window {
+            buf.window = window;
+        }
+        // Multiple digest routes can share a destination — buffer once.
+        if !buf.envelopes.iter().any(|e| e.id == env.id) {
+            buf.envelopes.push(env);
+        }
     }
 
-    /// Flush digest buffers for routes whose window elapsed. Called by the
-    /// daemon tick; `now` is injectable for tests.
-    /// Returns rendered digest texts keyed by route (delivery is the caller's
-    /// job through the normal outbox path in a later iteration — for now the
-    /// digest is emitted as a synthetic envelope through `emit`).
-    pub fn take_due_digests(&self, _now: DateTime<Utc>) -> Vec<(String, Vec<Envelope>)> {
+    /// Drain digest buffers whose window elapsed. `now` is injectable for
+    /// tests. Returns (dest, route_label, envelopes) per due destination.
+    pub fn take_due_digests(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Vec<(String, String, Vec<Envelope>)> {
         let mut d = self.digests.lock().unwrap();
-        d.drain().collect()
+        let mut due = Vec::new();
+        d.retain(|dest, buf| {
+            if now.signed_duration_since(buf.started) >= chrono::Duration::from_std(buf.window).unwrap_or_default() {
+                due.push((dest.clone(), buf.route.clone(), std::mem::take(&mut buf.envelopes)));
+                false
+            } else {
+                true
+            }
+        });
+        due
+    }
+
+    /// Flush due digests: render one message per destination, run it through
+    /// the outbox (durable, retried by `flush_outbox`), and audit. Called on
+    /// the daemon tick alongside `flush_outbox`.
+    pub async fn flush_digests(&self, now: DateTime<Utc>) {
+        for (dest, route_label, envs) in self.take_due_digests(now) {
+            if parse_destination(&dest).0 == "dashboard" || envs.is_empty() {
+                continue;
+            }
+            // Data-class ceiling applies at flush time, same as full format.
+            let ceiling = destination_ceiling(self.destinations.get(&dest));
+            let kept: Vec<&Envelope> = envs.iter().filter(|e| e.data_class <= ceiling).collect();
+            let dropped = envs.len() - kept.len();
+            if kept.is_empty() {
+                self.record(AuditRecord {
+                    at: Utc::now(),
+                    envelope_id: Uuid::new_v4(),
+                    kind: "digest".into(),
+                    route: Some(route_label.clone()),
+                    dest: Some(dest.clone()),
+                    outcome: "ceiling_violation".into(),
+                    detail: Some(format!("all {} item(s) exceeded ceiling", envs.len())),
+                });
+                continue;
+            }
+            let text = render_digest(&dest, &kept, dropped);
+            let digest_id = Uuid::new_v4();
+            if let Err(e) = self.outbox.enqueue(digest_id, &dest, &text, &route_label) {
+                warn!(error=%e, "conversations: digest outbox enqueue failed");
+                continue;
+            }
+            self.record(AuditRecord {
+                at: Utc::now(),
+                envelope_id: digest_id,
+                kind: "digest".into(),
+                route: Some(route_label),
+                dest: Some(dest.clone()),
+                outcome: "digest_queued".into(),
+                detail: Some(format!("{} item(s){}", kept.len(), if dropped > 0 { format!(", {dropped} dropped by ceiling") } else { String::new() })),
+            });
+        }
     }
 
     /// Retry pass over the outbox: deliver everything due. Called on a
@@ -445,6 +538,31 @@ fn render_for(platform: &str, env: &Envelope) -> String {
         links.push_str(&format!("\n<{}|{}>", l.url, l.label));
     }
     format!("{title}{body}{links}")
+}
+
+/// Render a buffered digest: one compact line per envelope, capped so a busy
+/// window can't produce an unreadable wall of text.
+fn render_digest(dest: &str, envs: &[&Envelope], dropped: usize) -> String {
+    const MAX_LINES: usize = 20;
+    let mut out = format!("*Digest → {dest}* — {} item(s)\n", envs.len());
+    for env in envs.iter().take(MAX_LINES) {
+        let title = if env.title.is_empty() { env.kind.clone() } else { env.title.clone() };
+        let body_first = env.body.lines().next().unwrap_or("");
+        let snippet: String = body_first.chars().take(160).collect();
+        let line = if snippet.is_empty() {
+            format!("• {title}\n")
+        } else {
+            format!("• {title} — {snippet}\n")
+        };
+        out.push_str(&line);
+    }
+    if envs.len() > MAX_LINES {
+        out.push_str(&format!("• …and {} more\n", envs.len() - MAX_LINES));
+    }
+    if dropped > 0 {
+        out.push_str(&format!("({dropped} item(s) withheld by destination policy)\n"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -566,5 +684,55 @@ mod tests {
         assert_eq!(out.deliveries[0].state, "failed");
         // Outbox holds the pending retry.
         assert!(svc.outbox_counts().iter().any(|(s, _)| s == "failed" || s == "pending"));
+    }
+
+    fn digest_route(name: &str, dest: &str, window: &str) -> t3rnel_types::config::ConvoRoute {
+        t3rnel_types::config::ConvoRoute {
+            name: name.into(),
+            match_: t3rnel_types::config::RouteMatch {
+                kind: Some("dig.*".into()),
+                ..Default::default()
+            },
+            dest: dest.into(),
+            format: RouteFormat::Digest,
+            digest_window: Some(window.into()),
+            rate_limit: None,
+            fallback: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn digest_buffers_until_window_then_flushes() {
+        let sender = Arc::new(MockSender { calls: AtomicUsize::new(0), fail: false });
+        let svc = svc(
+            vec![digest_route("wa", "whatsapp:operator", "3h"),
+                 digest_route("wa2", "whatsapp:operator", "30m")],
+            sender.clone(),
+        );
+        for i in 0..3 {
+            let mut env = Envelope::new(Source::Core, "dig.test");
+            env.title = format!("item {i}");
+            let out = svc.emit(env).await;
+            assert_eq!(out.deliveries[0].state, "digest_buffered");
+        }
+        // Same destination → one buffer; shortest window (30m) wins.
+        assert_eq!(svc.digests.lock().unwrap().len(), 1);
+        assert_eq!(svc.digests.lock().unwrap()["whatsapp:operator"].envelopes.len(), 3);
+        // Before window: nothing due.
+        assert!(svc.take_due_digests(Utc::now() + chrono::Duration::minutes(10)).is_empty());
+        // After 31m: due, and flush enqueues to outbox.
+        svc.flush_digests(Utc::now() + chrono::Duration::minutes(31)).await;
+        assert!(svc.outbox_counts().iter().any(|(s, _)| s == "pending" || s == "sent"));
+        assert!(svc.digests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn digest_window_parsing() {
+        assert_eq!(parse_digest_window(Some("30s")), Duration::from_secs(30));
+        assert_eq!(parse_digest_window(Some("15m")), Duration::from_secs(900));
+        assert_eq!(parse_digest_window(Some("3h")), Duration::from_secs(10800));
+        assert_eq!(parse_digest_window(Some("1d")), Duration::from_secs(86400));
+        assert_eq!(parse_digest_window(None), Duration::from_secs(3600));
+        assert_eq!(parse_digest_window(Some("bogus")), Duration::from_secs(3600));
     }
 }

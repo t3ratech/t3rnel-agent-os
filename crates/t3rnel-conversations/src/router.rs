@@ -73,6 +73,11 @@ impl RouteTable {
             .collect()
     }
 
+    /// Look up a compiled route by its stable name.
+    pub fn by_name(&self, name: &str) -> Option<&ConvoRoute> {
+        self.routes.iter().find(|cr| cr.route.name == name).map(|cr| &cr.route)
+    }
+
     /// True when no route matches — caller should treat as dashboard-only.
     pub fn is_default_deny(&self, env: &Envelope) -> bool {
         self.matching(env).is_empty()

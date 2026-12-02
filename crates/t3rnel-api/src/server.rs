@@ -1345,6 +1345,7 @@ pub async fn build_router(
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 tick.tick().await;
+                flush_service.flush_digests(chrono::Utc::now()).await;
                 flush_service.flush_outbox(100).await;
             }
         });
