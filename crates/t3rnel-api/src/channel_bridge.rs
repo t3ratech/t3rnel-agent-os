@@ -1952,6 +1952,10 @@ pub async fn reload_channels_from_disk(
 
     // Re-read secrets.env so new API tokens are available in std::env
     let secrets_path = state.kernel.config.home_dir.join("secrets.env");
+    // Refresh the credential resolver's vault/dotenv snapshot — secrets
+    // stored via `t3rnel vault set` or edited into .env files while the
+    // daemon runs are invisible to the boot-time snapshot otherwise.
+    state.kernel.refresh_credentials();
     if secrets_path.exists() {
         if let Ok(content) = std::fs::read_to_string(&secrets_path) {
             for line in content.lines() {

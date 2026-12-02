@@ -1276,7 +1276,7 @@ impl T3rnelKernel {
         let credential_resolver = {
             let vault_path = config.home_dir.join(t3rnel_extensions::vault::VAULT_FILE_NAME);
             let vault = if vault_path.exists() {
-                let mut v = t3rnel_extensions::vault::CredentialVault::new(vault_path);
+                let mut v = t3rnel_extensions::vault::CredentialVault::new(vault_path.clone());
                 match v.unlock() {
                     Ok(()) => {
                         info!("Credential vault unlocked ({} entries)", v.len());
@@ -1332,7 +1332,10 @@ impl T3rnelKernel {
             if let Some(ref workspace_d) = workspace_dotenv {
                 env_files.push(workspace_d.as_path());
             }
-            t3rnel_extensions::credentials::CredentialResolver::new(vault, &env_files)
+            let mut resolver =
+                t3rnel_extensions::credentials::CredentialResolver::new(vault, &env_files);
+            resolver.track_vault_path(vault_path);
+            resolver
         };
 
         // Create LLM driver.
@@ -6715,6 +6718,17 @@ impl T3rnelKernel {
         if let Err(e) = resolver.store_in_vault(key, zeroize::Zeroizing::new(value.to_string())) {
             debug!("Vault store skipped for {key}: {e}");
         }
+    }
+
+    /// Re-read the vault and dotenv files from disk into the credential
+    /// resolver. Call on hot-reload paths so secrets added or rotated while
+    /// the daemon runs (`t3rnel vault set`, `.env` edits, `secrets.env`
+    /// rewrites) resolve without a restart.
+    pub fn refresh_credentials(&self) {
+        self.credential_resolver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh();
     }
 
     /// Remove a credential from the vault (best-effort — falls through silently if no vault).

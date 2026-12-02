@@ -9,7 +9,7 @@
 use crate::vault::CredentialVault;
 use crate::ExtensionResult;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tracing::debug;
 use zeroize::Zeroizing;
 
@@ -21,6 +21,12 @@ pub struct CredentialResolver {
     dotenv: HashMap<String, String>,
     /// Whether to prompt interactively as a last resort.
     interactive: bool,
+    /// On-disk vault location, kept so `refresh` can re-unlock after the
+    /// file changed underneath a long-running process (e.g. `t3rnel
+    /// vault set` while the daemon is up).
+    vault_path: Option<PathBuf>,
+    /// Dotenv files in priority order, kept for `refresh`.
+    dotenv_paths: Vec<PathBuf>,
 }
 
 impl CredentialResolver {
@@ -39,7 +45,40 @@ impl CredentialResolver {
             vault,
             dotenv,
             interactive: false,
+            vault_path: None,
+            dotenv_paths: dotenv_paths.iter().map(|p| p.to_path_buf()).collect(),
         }
+    }
+
+    /// Record the vault file location so `refresh` can re-unlock it.
+    /// Call after `new` — the vault itself is already unlocked there.
+    pub fn track_vault_path(&mut self, vault_path: PathBuf) {
+        self.vault_path = Some(vault_path);
+    }
+
+    /// Re-read the vault and dotenv files from disk. Needed on hot-reload
+    /// paths: `resolve` serves an in-memory snapshot taken at boot, so a
+    /// `t3rnel vault set` or `.env` edit made while the daemon runs is
+    /// invisible until this runs. A missing/unlockable vault keeps the
+    /// previous one rather than dropping credentials.
+    pub fn refresh(&mut self) {
+        if let Some(ref vp) = self.vault_path {
+            if vp.exists() {
+                let mut v = CredentialVault::new(vp.clone());
+                if v.unlock().is_ok() {
+                    self.vault = Some(v);
+                }
+            }
+        }
+        let mut dotenv = HashMap::new();
+        for path in &self.dotenv_paths {
+            if let Ok(entries) = load_dotenv(path) {
+                for (k, v) in entries {
+                    dotenv.entry(k).or_insert(v);
+                }
+            }
+        }
+        self.dotenv = dotenv;
     }
 
     /// Enable interactive prompting as a last-resort source.
