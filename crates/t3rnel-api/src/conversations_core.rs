@@ -39,7 +39,7 @@ pub struct ConversationsCoreState {
 /// [`ChannelSender`] over the kernel's channel bridge: `deliver` maps
 /// `platform:target` onto `send_channel_message`. `#name` targets on Slack
 /// are resolved to remote ids through the directory + a name cache (§5.3).
-struct KernelChannelSender {
+pub(crate) struct KernelChannelSender {
     kernel: Arc<T3rnelKernel>,
     /// Slack channel name → remote id cache.
     name_cache: DashMap<String, String>,
@@ -47,6 +47,16 @@ struct KernelChannelSender {
     slack_directory: tokio::sync::OnceCell<
         Option<Arc<t3rnel_channels::slack_directory::SlackDirectory>>,
     >,
+}
+
+impl KernelChannelSender {
+    pub(crate) fn new(kernel: Arc<T3rnelKernel>) -> Self {
+        Self {
+            kernel,
+            name_cache: DashMap::new(),
+            slack_directory: tokio::sync::OnceCell::new(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -479,11 +489,12 @@ pub async fn reconcile(
 /// routes. The plugin picks neither destination nor identity (comms §9).
 pub struct PluginCommsEmit {
     service: Arc<ConversationsService>,
+    kernel: Arc<T3rnelKernel>,
 }
 
 impl PluginCommsEmit {
-    pub fn new(service: Arc<ConversationsService>) -> Self {
-        Self { service }
+    pub fn new(service: Arc<ConversationsService>, kernel: Arc<T3rnelKernel>) -> Self {
+        Self { service, kernel }
     }
 }
 
@@ -516,6 +527,53 @@ impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
             });
         }
         self.service.emit(env).await;
+    }
+
+    async fn request_publish(
+        &self,
+        plugin_id: &str,
+        target: &str,
+        body_sha256: &str,
+        summary: &str,
+    ) -> Result<String, String> {
+        use crate::pending_actions::{self, CreatePendingRequest, PendingKind};
+        // The approval binds to the exact payload hash via detail_ref —
+        // action_hash covers kind+summary+detail_ref+callback+agent, so an
+        // approval for one body can never authorise different bytes (§9).
+        let item = pending_actions::create_pending(CreatePendingRequest {
+            summary: format!(
+                "Publish to {target}: {}",
+                summary.chars().take(200).collect::<String>()
+            ),
+            kind: Some(PendingKind::Approval),
+            detail_ref: Some(body_sha256.to_string()),
+            agent: Some(plugin_id.to_string()),
+            callback: Some("comms.publish.post".to_string()),
+            risk: Some("high".to_string()),
+            ttl_secs: None,
+            wa_message_id: None,
+            requested_by: Some(plugin_id.to_string()),
+            bound_principal: None,
+            policy_snapshot_hash: Some(pending_actions::policy_snapshot_hash(
+                &serde_json::json!(self.kernel.config.conversations.operators),
+                &self.kernel.config.conversations.guest_policy,
+            )),
+        });
+        Ok(item.id)
+    }
+
+    async fn publish_permit(&self, approval_id: &str, body_sha256: &str) -> bool {
+        use crate::pending_actions::{self, PendingState};
+        let Some(item) = pending_actions::get_pending(approval_id) else {
+            return false;
+        };
+        item.state == PendingState::Approved
+            && item.callback.as_deref() == Some("comms.publish.post")
+            && item.detail_ref.as_deref() == Some(body_sha256)
+            && item
+                .expires_at
+                .map(|e| e > chrono::Utc::now())
+                .unwrap_or(true)
     }
 }
 

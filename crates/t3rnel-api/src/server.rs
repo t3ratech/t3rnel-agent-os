@@ -1336,7 +1336,10 @@ pub async fn build_router(
         // through the same pipeline (comms spec §9 comms.notify.send).
         if let Some(dispatch) = &state.plugin_dispatch {
             dispatch.attach_comms_emit(Arc::new(
-                crate::conversations_core::PluginCommsEmit::new(core_state.service.clone()),
+                crate::conversations_core::PluginCommsEmit::new(
+                    core_state.service.clone(),
+                    core_state.kernel.clone(),
+                ),
             ));
         }
         // Periodic outbox flush + digest drain on a 30s tick.
@@ -1349,6 +1352,37 @@ pub async fn build_router(
                 flush_service.flush_outbox(100).await;
             }
         });
+        // Mailbox mirrors (§5.10): poll each configured AgentMail inbox and
+        // post exact-rendered mail to its private mail-* channel.
+        crate::mail_mirror::spawn_mail_mirrors(
+            state.kernel.clone(),
+            &state.kernel.config.conversations.mail,
+        );
+        // Telemetry collectors -> envelopes on the same pipeline (§8.4).
+        // Journald units listed in [conversations.telemetry.units] are tailed;
+        // warn+ lines become telemetry.line envelopes, rules become
+        // telemetry.alert incidents. Telemetry never talks to a provider.
+        {
+            let telem_cfg = core_state.kernel.config.conversations.telemetry.clone();
+            let interval = telem_cfg.interval_secs.max(15);
+            let mut telem = t3rnel_telemetry::TelemetryService::new(
+                &telem_cfg,
+                &core_state.kernel.config.home_dir.join("conversations"),
+            );
+            let emit_svc = core_state.service.clone();
+            if telem.enabled() {
+                tokio::spawn(async move {
+                    let mut tick =
+                        tokio::time::interval(std::time::Duration::from_secs(interval));
+                    loop {
+                        tick.tick().await;
+                        for env in telem.tick().await {
+                            let _ = emit_svc.emit(env).await;
+                        }
+                    }
+                });
+            }
+        }
         let core_router = crate::conversations_core::router(core_state)
             .layer(axum::middleware::from_fn_with_state(
                 auth_state.clone(),

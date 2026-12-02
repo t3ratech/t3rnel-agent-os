@@ -260,6 +260,23 @@ pub trait CommsEmitPort: Send + Sync {
         body: &str,
         link: &str,
     );
+
+    /// `comms.publish.post` (spec §9): request approval to post `body` to an
+    /// external `target`. `body_sha256` must be the SHA-256 of the exact
+    /// bytes the plugin intends to publish — the approval binds to it.
+    /// Returns the pending id (`P-<n>`).
+    async fn request_publish(
+        &self,
+        plugin_id: &str,
+        target: &str,
+        body_sha256: &str,
+        summary: &str,
+    ) -> Result<String, String>;
+
+    /// Check whether `approval_id` authorises publishing content whose hash
+    /// is `body_sha256`. True only when the ask was approved and the hash
+    /// matches the approved payload exactly.
+    async fn publish_permit(&self, approval_id: &str, body_sha256: &str) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -2122,6 +2139,27 @@ impl PluginHostGrpc {
             .cloned()
             .ok_or_else(|| Status::unavailable("the conversation service is not running"))
     }
+
+    /// The comms-envelope port behind `comms.notify.send` /
+    /// `comms.publish.post`. Same `conversations` host-service gate —
+    /// publish adds the approval binding on top (§9).
+    #[allow(clippy::result_large_err)]
+    fn comms_port_for(
+        &self,
+        rt: &PluginRuntime,
+    ) -> Result<Arc<dyn CommsEmitPort>, Status> {
+        if !rt.host_services.contains("conversations") {
+            return Err(Status::permission_denied(
+                "this plugin's signed manifest does not require the conversations service",
+            ));
+        }
+        self.dispatch
+            .inner
+            .comms_emit
+            .get()
+            .cloned()
+            .ok_or_else(|| Status::unavailable("the conversations pipeline is not running"))
+    }
 }
 
 #[tonic::async_trait]
@@ -2178,6 +2216,69 @@ impl conversations_server::Conversations for PluginHostGrpc {
             outbound_today: c.outbound_today,
             pending_approvals: c.pending_approvals,
         }))
+    }
+
+    /// `comms.publish.post` step 1 (comms spec §9): open a hash-bound
+    /// approval ask for posting `body_sha256` to `target`. Nothing is
+    /// published here — the plugin must win the approval, then prove it
+    /// with `publish_permit` before its own transport sends.
+    async fn request_publish(
+        &self,
+        request: Request<PublishRequestRequest>,
+    ) -> Result<Response<PublishRequestResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.comms_port_for(&rt)?;
+        if req.target.trim().is_empty() {
+            return Err(Status::invalid_argument("target is required"));
+        }
+        if req.body_sha256.len() != 64
+            || !req.body_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(Status::invalid_argument(
+                "body_sha256 must be 64 hex chars (sha256 of the exact body)",
+            ));
+        }
+        if req.summary.trim().is_empty() {
+            return Err(Status::invalid_argument("summary is required"));
+        }
+        let approval_id = port
+            .request_publish(
+                &rt.plugin_id,
+                req.target.trim(),
+                &req.body_sha256.to_lowercase(),
+                req.summary.trim(),
+            )
+            .await
+            .map_err(|e| Status::internal(format!("approval request failed: {e}")))?;
+        let _ = crate::plugin_services::AuditService::new(&rt.host.storage).record(
+            "conversations",
+            "publish.request",
+            &format!("target={} approval={approval_id}", req.target),
+        );
+        Ok(Response::new(PublishRequestResponse { approval_id }))
+    }
+
+    /// `comms.publish.post` step 2: is `approval_id` an approved,
+    /// unexpired `comms.publish.post` approval bound to this exact
+    /// `body_sha256`? The plugin's own transport must not send unless this
+    /// returns permitted=true.
+    async fn publish_permit(
+        &self,
+        request: Request<PublishPermitRequest>,
+    ) -> Result<Response<PublishPermitResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.comms_port_for(&rt)?;
+        if req.approval_id.trim().is_empty() || req.body_sha256.len() != 64 {
+            return Err(Status::invalid_argument("approval_id and body_sha256 are required"));
+        }
+        let permitted = port
+            .publish_permit(req.approval_id.trim(), &req.body_sha256.to_lowercase())
+            .await;
+        Ok(Response::new(PublishPermitResponse { permitted }))
     }
 }
 

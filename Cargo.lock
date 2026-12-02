@@ -5025,6 +5025,7 @@ dependencies = [
  "t3rnel-prompts",
  "t3rnel-runtime",
  "t3rnel-skills",
+ "t3rnel-telemetry",
  "t3rnel-types",
  "t3rnel-wire",
  "tempfile",
@@ -5451,6 +5452,23 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "zip",
+]
+
+[[package]]
+name = "t3rnel-telemetry"
+version = "0.6.4"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "regex-lite",
+ "serde",
+ "serde_json",
+ "t3rnel-conversations",
+ "t3rnel-types",
+ "tempfile",
+ "tokio",
+ "tokio-test",
+ "tracing",
 ]
 
 [[package]]

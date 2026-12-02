@@ -112,6 +112,8 @@ pub struct ConversationsService {
     /// Digest buffer keyed by destination — one digest per destination per
     /// window, regardless of how many routes feed it.
     digests: Mutex<std::collections::HashMap<String, DigestBuffer>>,
+    /// Runtime `/mute` suppressions (§6.4) — `route:*` keys checked per match.
+    silences: crate::silence::SilenceStore,
 }
 
 /// Envelopes buffered for one destination awaiting the digest window flush.
@@ -161,6 +163,7 @@ impl ConversationsService {
             sender,
             audit: Mutex::new(Vec::new()),
             digests: Mutex::new(std::collections::HashMap::new()),
+            silences: crate::silence::SilenceStore::for_db(db_path),
         })
     }
 
@@ -217,6 +220,33 @@ impl ConversationsService {
 
         let mut deliveries = Vec::new();
         for route in matches {
+            // Runtime silence (/mute §6.4): route name, full destination,
+            // or bare channel target all match a stored `route:*` key.
+            let (_, mute_target) = parse_destination(&route.dest);
+            let mute_keys = [
+                format!("route:{}", route.name),
+                format!("route:{}", route.dest),
+                format!("route:{mute_target}"),
+            ];
+            if let Some(m) = self.silences.find(&mute_keys, Utc::now()) {
+                let detail = format!("silenced until {} by {}", m.until, m.by);
+                self.record(AuditRecord {
+                    at: Utc::now(),
+                    envelope_id: env.id,
+                    kind: env.kind.clone(),
+                    route: Some(route.name.clone()),
+                    dest: Some(route.dest.clone()),
+                    outcome: "muted".into(),
+                    detail: Some(detail.clone()),
+                });
+                deliveries.push(DeliveryOutcome {
+                    route: route.name.clone(),
+                    dest: route.dest.clone(),
+                    state: "muted".into(),
+                    detail: Some(detail),
+                });
+                continue;
+            }
             // format gate first: muted still audits, digest buffers
             match route.format {
                 RouteFormat::Muted => {

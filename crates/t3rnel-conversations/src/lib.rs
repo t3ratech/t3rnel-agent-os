@@ -18,6 +18,7 @@ pub mod reconcile;
 pub mod router;
 pub mod scrub;
 pub mod service;
+pub mod silence;
 
 pub use envelope::{DataClass, Envelope, Link, PayloadRef, Severity, Source, Trust, ENVELOPE_SCHEMA};
 pub use ledger::{ChannelLedger, LedgerEntry};

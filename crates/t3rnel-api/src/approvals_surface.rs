@@ -150,6 +150,11 @@ pub async fn maybe_deliver(item: &PendingAction, kernel: &T3rnelKernel) {
 /// pending record is touched; failures are audited and answered with an
 /// ephemeral-style receipt update where possible.
 pub async fn handle_interactive(ev: InteractiveEvent, kernel: &T3rnelKernel) {
+    // Slash commands ride the same Socket Mode interactive channel (§6.4).
+    if crate::slash_commands::is_slash(&ev) {
+        crate::slash_commands::handle(ev, kernel).await;
+        return;
+    }
     let Some(rest) = ev.action_id.strip_prefix(APPROVAL_ACTION_PREFIX) else {
         debug!(action = %ev.action_id, "slack interactive: not an approval action");
         return;
@@ -303,7 +308,7 @@ pub fn spawn_interactive_handler(kernel: Arc<T3rnelKernel>, mut rx: tokio::sync:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pending_actions::{CreatePendingRequest, PendingKind};
+    use crate::pending_actions::PendingKind;
 
     #[test]
     fn approval_blocks_carry_id_and_hash_prefix_on_both_buttons() {

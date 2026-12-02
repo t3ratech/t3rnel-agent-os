@@ -2359,6 +2359,148 @@ pub struct ConversationsConfig {
     /// skipped via their `.terminated` tombstone / registry state.
     #[serde(default)]
     pub agents: AgentChannelPolicy,
+    /// Telemetry collectors + alert rules (comms spec §8.4). The
+    /// `t3rnel-telemetry` crate tails the listed journald units and turns
+    /// warn+ patterns into envelopes on this same pipeline.
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+    /// Mailbox mirrors (comms spec §5.10), keyed by mirror name
+    /// (`t3rnel`, `t3raton`, `teratech`). Each polls one AgentMail inbox
+    /// and posts exact-rendered mail to its private `mail-*` channel.
+    #[serde(default)]
+    pub mail: HashMap<String, MailMirrorConfig>,
+}
+
+/// `[conversations.mail.<key>]` — one AgentMail inbox mirror (§5.10).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailMirrorConfig {
+    /// AgentMail inbox address, e.g. "t3rnel@agentmail.to".
+    pub inbox: String,
+    /// Credential reference: "env:NAME", "vault:path", or a bare env name.
+    /// One key per inbox — never shared across mirrors.
+    pub api_key_ref: String,
+    /// Slack channel spec key (no `#`), e.g. "mail.t3rnel".
+    pub channel: String,
+    /// Post the rendered HTML body (exact = true per §5.10). When false,
+    /// only the plain-text part is mirrored.
+    #[serde(default = "default_true")]
+    pub exact: bool,
+    /// "link" drops inline images; "upload-safe" lists attachments and
+    /// uploads non-executable files under the size cap.
+    #[serde(default)]
+    pub images: String,
+    /// "upload-safe" | "list" | "off" for attachments.
+    #[serde(default)]
+    pub attachments: String,
+    /// Seconds between inbox polls.
+    #[serde(default = "default_mail_interval")]
+    pub interval_secs: u64,
+}
+
+fn default_mail_interval() -> u64 {
+    60
+}
+
+impl Default for MailMirrorConfig {
+    fn default() -> Self {
+        Self {
+            inbox: String::new(),
+            api_key_ref: String::new(),
+            channel: String::new(),
+            exact: true,
+            images: "link".into(),
+            attachments: "list".into(),
+            interval_secs: 60,
+        }
+    }
+}
+
+/// `[conversations.telemetry]` — log collection and alert rules.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryConfig {
+    /// Master switch for the telemetry tick.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Journald units to tail.
+    #[serde(default)]
+    pub units: Vec<TelemetryUnit>,
+    /// Alert rules evaluated over collected lines (§8.3).
+    #[serde(default)]
+    pub rules: Vec<TelemetryRule>,
+    /// Emit one `telemetry.line` envelope per warn+ line (routes decide the
+    /// destination — typically a digest). Alert rules apply on top.
+    #[serde(default = "default_true")]
+    pub emit_lines: bool,
+    /// Max line-envelopes per tick — flood guard for a noisy unit.
+    #[serde(default = "default_max_line_env")]
+    pub max_line_envelopes_per_tick: usize,
+    /// Seconds between collector polls.
+    #[serde(default = "default_telemetry_interval")]
+    pub interval_secs: u64,
+}
+
+fn default_max_line_env() -> usize {
+    50
+}
+
+fn default_telemetry_interval() -> u64 {
+    60
+}
+
+/// One journald unit under telemetry collection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryUnit {
+    /// systemd unit name, e.g. "t3rnel-daemon.service".
+    pub unit: String,
+    /// Lines kept per poll per unit (newest wins).
+    #[serde(default = "default_telemetry_max_lines")]
+    pub max_lines: usize,
+}
+
+fn default_telemetry_max_lines() -> usize {
+    500
+}
+
+/// One alert rule (§8.3): `{ match, window, threshold, cooldown }`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryRule {
+    pub name: String,
+    /// Glob over the collector source label (`unit:*`, `*`).
+    pub source: String,
+    /// Case-insensitive substring required in the line. Empty = any line
+    /// at `min_level` or above.
+    pub match_text: String,
+    /// "debug"|"info"|"warn"|"error"|"critical".
+    pub min_level: String,
+    /// Sliding window e.g. "10m".
+    pub window: String,
+    /// Hits inside `window` required to fire.
+    pub threshold: usize,
+    /// Minimum gap between alerts for the same signature e.g. "30m".
+    pub cooldown: String,
+    /// Envelope kind on fire (default "telemetry.alert").
+    pub kind: String,
+    /// Envelope severity on fire.
+    pub severity: String,
+}
+
+impl Default for TelemetryRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            source: "*".into(),
+            match_text: String::new(),
+            min_level: "warn".into(),
+            window: "10m".into(),
+            threshold: 3,
+            cooldown: "30m".into(),
+            kind: "telemetry.alert".into(),
+            severity: "error".into(),
+        }
+    }
 }
 
 /// `[conversations.agents]` — lazy per-agent channel provisioning.
@@ -2393,6 +2535,8 @@ impl Default for ConversationsConfig {
             channels: HashMap::new(),
             approvals_channel: None,
             agents: AgentChannelPolicy::default(),
+            telemetry: TelemetryConfig::default(),
+            mail: HashMap::new(),
         }
     }
 }

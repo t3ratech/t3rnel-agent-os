@@ -873,9 +873,40 @@ message ConversationStatsResponse {
   uint64 pending_approvals = 5;
 }
 
+// comms.publish.post (comms spec §9): posting to the OUTSIDE WORLD is always
+// approval-gated and separate from notify. Two-step flow:
+//   1. RequestPublish(target, body_sha256, summary) -> approval_id. The core
+//      opens a hash-bound approval ask; nothing is posted.
+//   2. PublishPermit(approval_id, body_sha256) -> permitted. True only while
+//      the matching approval is Approved, unexpired, and bound to the same
+//      payload hash — an approval for different bytes never authorises.
+message PublishRequestRequest {
+  PluginIdentity plugin = 1;
+  // Where the content would go, e.g. "moltbook", "x", "customer:acme".
+  string target = 2;
+  // sha256 hex of the exact body bytes the plugin intends to publish.
+  string body_sha256 = 3;
+  // Human summary shown on the approval ask (bounded by the core).
+  string summary = 4;
+}
+message PublishRequestResponse {
+  // Pending-action id (P-<n>) the operator approves or rejects.
+  string approval_id = 1;
+}
+message PublishPermitRequest {
+  PluginIdentity plugin = 1;
+  string approval_id = 2;
+  string body_sha256 = 3;
+}
+message PublishPermitResponse {
+  bool permitted = 1;
+}
+
 service Conversations {
   rpc Send(ConversationSendRequest) returns (ConversationSendResponse);
   rpc Stats(ConversationStatsRequest) returns (ConversationStatsResponse);
+  rpc RequestPublish(PublishRequestRequest) returns (PublishRequestResponse);
+  rpc PublishPermit(PublishPermitRequest) returns (PublishPermitResponse);
 }
 
 // ---------------------------------------------------------------------------

@@ -55,6 +55,48 @@ fn is_duplicate_envelope(cache: &DashMap<String, Instant>, envelope_id: &str) ->
     false
 }
 
+/// Parse a slash-command payload string into a JSON object. Slack sends it
+/// form-urlencoded (`token=..&command=%2Flogs&text=..`); tolerate JSON too.
+fn parse_slash_payload(s: &str) -> Option<serde_json::Value> {
+    let trimmed = s.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return Some(v);
+        }
+    }
+    let mut map = serde_json::Map::new();
+    for pair in trimmed.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(
+            percent_decode(k),
+            serde_json::Value::String(percent_decode(v)),
+        );
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(map))
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(h) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(h);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Slack Socket Mode adapter.
 pub struct SlackAdapter {
     /// SECURITY: Tokens are zeroized on drop to prevent memory disclosure.
@@ -657,6 +699,46 @@ impl ChannelAdapter for SlackAdapter {
                                         return;
                                     }
                                 }
+                            }
+                        }
+
+                        "slash_commands" => {
+                            // Ack first — Slack retries unacked envelopes.
+                            let envelope_id = payload["envelope_id"].as_str().unwrap_or("");
+                            if !envelope_id.is_empty() {
+                                let ack = serde_json::json!({ "envelope_id": envelope_id });
+                                if let Err(e) = ws_tx
+                                    .send(tokio_tungstenite::tungstenite::Message::Text(
+                                        serde_json::to_string(&ack).unwrap(),
+                                    ))
+                                    .await
+                                {
+                                    error!("Slack: failed to send slash ack: {e}");
+                                    break 'inner true;
+                                }
+                            }
+                            // Slash payloads arrive form-urlencoded inside
+                            // `payload` (occasionally JSON). Parse to a map.
+                            let inner = match &payload["payload"] {
+                                serde_json::Value::String(s) => parse_slash_payload(s),
+                                v @ serde_json::Value::Object(_) => Some(v.clone()),
+                                _ => None,
+                            };
+                            let Some(inner) = inner else { continue };
+                            let command = inner["command"].as_str().unwrap_or("").to_string();
+                            let text = inner["text"].as_str().unwrap_or("").to_string();
+                            let ev = InteractiveEvent {
+                                user_id: inner["user_id"].as_str().unwrap_or("").to_string(),
+                                channel_id: inner["channel_id"].as_str().unwrap_or("").to_string(),
+                                team_id: inner["team_id"].as_str().map(|s| s.to_string())
+                                    .or_else(|| inner["team"]["id"].as_str().map(|s| s.to_string())),
+                                action_id: format!("slash:{command}"),
+                                value: text,
+                                message_ts: None,
+                                raw: inner,
+                            };
+                            if interactive_tx.send(ev).await.is_err() {
+                                return;
                             }
                         }
 

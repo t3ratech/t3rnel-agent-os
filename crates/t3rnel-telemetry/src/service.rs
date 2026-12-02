@@ -1,0 +1,185 @@
+//! Telemetry service: owns collectors + the alert engine. Each `tick`
+//! polls collectors, feeds the engine, and returns the Envelopes the caller
+//! should push into `t3rnel-conversations` (the API layer does the emit —
+//! this crate never holds a sender).
+
+use crate::engine::{source_label, AlertEngine, AlertRule, FiredAlert};
+use crate::journald::{JournaldCollector, JournaldUnit};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use t3rnel_conversations::{DataClass, Envelope, Severity, Source, Trust};
+use t3rnel_types::config::{TelemetryConfig, TelemetryRule as ConfigRule};
+use tracing::warn;
+
+/// One collected log line, pre-envelope.
+#[derive(Debug, Clone)]
+pub struct RawLine {
+    /// Collector source label, e.g. "unit:t3rnel-daemon".
+    pub source: String,
+    pub ts: DateTime<Utc>,
+    pub severity: Severity,
+    pub text: String,
+}
+
+/// Collector configuration parsed from `[conversations.telemetry]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryServiceConfig {
+    /// Journald units to tail.
+    pub units: Vec<JournaldUnit>,
+    /// Alert rules.
+    pub rules: Vec<AlertRule>,
+    /// Emit one `telemetry.line` envelope per warn+ line (digest-routed).
+    /// Alert rules still apply on top.
+    pub emit_lines: bool,
+    /// Max line-envelopes per tick (flood guard).
+    pub max_line_envelopes_per_tick: usize,
+}
+
+impl From<&TelemetryConfig> for TelemetryServiceConfig {
+    fn from(c: &TelemetryConfig) -> Self {
+        Self {
+            units: c
+                .units
+                .iter()
+                .map(|u| JournaldUnit {
+                    unit: u.unit.clone(),
+                    label: source_label("unit", &u.unit),
+                    max_lines: u.max_lines,
+                })
+                .collect(),
+            rules: c.rules.iter().map(config_rule_to_engine).collect(),
+            emit_lines: c.emit_lines,
+            max_line_envelopes_per_tick: c.max_line_envelopes_per_tick,
+        }
+    }
+}
+
+/// Owns collectors + engine; `tick` is the only entry point.
+pub struct TelemetryService {
+    collector: Option<JournaldCollector>,
+    engine: AlertEngine,
+    emit_lines: bool,
+    max_lines_per_tick: usize,
+    enabled: bool,
+    /// `/ack` suppressions (§6.4) — `sig:*` keys drop fired alerts.
+    silences: t3rnel_conversations::silence::SilenceStore,
+}
+
+impl TelemetryService {
+    /// Build from config. `state_dir` holds the journald cursor file.
+    /// Returns a disabled service when telemetry is off or has no units —
+    /// ticks then cost nothing.
+    pub fn new(config: &TelemetryConfig, state_dir: &std::path::Path) -> Self {
+        let svc_cfg = TelemetryServiceConfig::from(config);
+        let collector = if svc_cfg.units.is_empty() {
+            None
+        } else {
+            Some(JournaldCollector::new(
+                svc_cfg.units,
+                state_dir.join("telemetry-cursors.json"),
+            ))
+        };
+        Self {
+            collector,
+            engine: AlertEngine::new(svc_cfg.rules),
+            emit_lines: svc_cfg.emit_lines,
+            max_lines_per_tick: svc_cfg.max_line_envelopes_per_tick.max(1),
+            enabled: config.enabled,
+            silences: t3rnel_conversations::silence::SilenceStore::new(
+                state_dir.join("silences.json"),
+            ),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled && self.collector.is_some()
+    }
+
+    /// One collection cycle. Returns envelopes to emit, in order:
+    /// line envelopes first (warn+ only when `emit_lines`), then alerts.
+    pub async fn tick(&mut self) -> Vec<Envelope> {
+        if !self.enabled() {
+            return Vec::new();
+        }
+        let Some(collector) = self.collector.as_mut() else {
+            return Vec::new();
+        };
+        let lines = collector.poll().await;
+        let now = Utc::now();
+        let mut out = Vec::new();
+        let mut line_count = 0usize;
+        // `/ack` silences (§6.4): acknowledged signatures don't re-alert.
+        let active_silences = self.silences.active_keys(now);
+
+        for line in &lines {
+            // Alert engine sees every line (rules choose their own floor).
+            for alert in self.engine.observe(line, now) {
+                if active_silences.contains(&format!("sig:{}", alert.signature)) {
+                    continue;
+                }
+                out.push(alert_envelope(&alert));
+            }
+            if self.emit_lines
+                && line.severity >= Severity::Warn
+                && line_count < self.max_lines_per_tick
+            {
+                line_count += 1;
+                out.push(line_envelope(line));
+            }
+        }
+        if line_count >= self.max_lines_per_tick && lines.iter().any(|l| l.severity >= Severity::Warn) {
+            warn!("telemetry: line-envelope cap hit; some warn+ lines not emitted");
+        }
+        out
+    }
+}
+
+fn line_envelope(line: &RawLine) -> Envelope {
+    let mut env = Envelope::new(Source::Telemetry(line.source.clone()), "telemetry.line");
+    env.severity = line.severity;
+    env.title = format!("{}: {}", line.source, first_words(&line.text, 8));
+    env.body = line.text.clone();
+    env.data_class = DataClass::Public;
+    env.trust = Trust::CoreAuthored;
+    env
+}
+
+fn alert_envelope(alert: &FiredAlert) -> Envelope {
+    let mut env = Envelope::new(Source::Telemetry(alert.source_label.clone()), alert.kind.clone());
+    env.severity = alert.severity;
+    let window_min = alert.window.num_minutes().max(1);
+    env.title = format!(
+        "{}: {} ×{} in {}m",
+        alert.rule, alert.signature, alert.count, window_min
+    );
+    let mut body = format!(
+        "Rule `{}` fired: {} matching line(s) from `{}` in the last {}m.\n",
+        alert.rule, alert.count, alert.source_label, window_min
+    );
+    for sample in &alert.samples {
+        body.push_str(&format!("• {}\n", sample));
+    }
+    env.body = body.trim_end().to_string();
+    env.data_class = DataClass::Public;
+    env.trust = Trust::CoreAuthored;
+    env
+}
+
+fn config_rule_to_engine(r: &ConfigRule) -> AlertRule {
+    AlertRule {
+        name: r.name.clone(),
+        source: r.source.clone(),
+        match_text: r.match_text.clone(),
+        min_level: r.min_level.clone(),
+        window: r.window.clone(),
+        threshold: r.threshold,
+        cooldown: r.cooldown.clone(),
+        kind: r.kind.clone(),
+        severity: r.severity.clone(),
+    }
+}
+
+fn first_words(s: &str, n: usize) -> String {
+    s.split_whitespace().take(n).collect::<Vec<_>>().join(" ")
+}

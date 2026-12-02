@@ -1,0 +1,21 @@
+[package]
+name = "t3rnel-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Telemetry collectors and alert engine — feeds envelopes into t3rnel-conversations (comms spec §8.4)"
+
+[dependencies]
+t3rnel-types = { path = "../t3rnel-types" }
+t3rnel-conversations = { path = "../t3rnel-conversations" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+regex-lite = "0.1"
+
+[dev-dependencies]
+tokio-test = { workspace = true }
+tempfile = "3"
