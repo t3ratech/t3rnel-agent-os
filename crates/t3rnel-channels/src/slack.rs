@@ -558,8 +558,37 @@ impl ChannelAdapter for SlackAdapter {
         &self,
     ) -> Result<Pin<Box<dyn Stream<Item = ChannelMessage> + Send>>, Box<dyn std::error::Error>>
     {
-        // Validate bot token first
-        let bot_user_id_val = self.validate_bot_token().await?;
+        // Validate bot token first — retry through transient network/API
+        // outages instead of failing adapter start permanently. Slack's
+        // own socket loop below already retries; auth.test must too.
+        let mut shutdown = self.shutdown_rx.clone();
+        let mut auth_backoff = INITIAL_BACKOFF;
+        let bot_user_id_val = loop {
+            // Map the error to String immediately — Box<dyn Error> is !Send
+            // and must not live across the retry await.
+            let attempt = self
+                .validate_bot_token()
+                .await
+                .map_err(|e| e.to_string());
+            match attempt {
+                Ok(id) => break id,
+                Err(err_msg) => {
+                    if *shutdown.borrow() {
+                        return Err("slack adapter shut down during auth retry".into());
+                    }
+                    warn!("Slack auth.test failed: {err_msg}, retrying in {auth_backoff:?}");
+                    tokio::select! {
+                        _ = tokio::time::sleep(auth_backoff) => {}
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                return Err("slack adapter shut down during auth retry".into());
+                            }
+                        }
+                    }
+                    auth_backoff = (auth_backoff * 2).min(MAX_BACKOFF);
+                }
+            }
+        };
         *self.bot_user_id.write().await = Some(bot_user_id_val.clone());
         info!("Slack bot authenticated (user_id: {bot_user_id_val})");
 
