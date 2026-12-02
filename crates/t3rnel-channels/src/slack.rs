@@ -174,7 +174,7 @@ impl SlackAdapter {
             interactive_tx,
             interactive_rx: Arc::new(tokio::sync::Mutex::new(Some(interactive_rx))),
             channel_id_cache: DashMap::new(),
-            logical_threads: DashMap::new(),
+            logical_threads: load_logical_threads(),
         }
     }
 
@@ -481,6 +481,54 @@ impl SlackAdapter {
         self.logical_threads
             .get(&format!("{channel_id}|{thread_key}"))
             .map(|v| v.clone())
+    }
+}
+
+/// Path of the logical-thread binding store: `$T3RNEL_HOME/slack-logical-threads.json`,
+/// falling back to `~/.t3rnel/`. Bindings map `{channel}|{thread_key}` → Slack `ts`;
+/// persisting them keeps replies threaded across daemon restarts.
+fn logical_threads_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var("T3RNEL_HOME")
+        .map(std::path::PathBuf::from)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".t3rnel"))
+        })?;
+    Some(home.join("slack-logical-threads.json"))
+}
+
+fn load_logical_threads() -> DashMap<String, String> {
+    let map = DashMap::new();
+    if let Some(path) = logical_threads_path() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
+                for (k, v) in obj {
+                    if let Some(ts) = v.as_str() {
+                        map.insert(k, ts.to_string());
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn persist_logical_threads(map: &DashMap<String, String>) {
+    let Some(path) = logical_threads_path() else { return };
+    // Cap the store: thread bindings are hints, not state — beyond a few
+    // thousand the oldest are as good as gone.
+    if map.len() > 5000 {
+        map.clear();
+    }
+    let obj: serde_json::Map<String, serde_json::Value> = map
+        .iter()
+        .map(|e| (e.key().clone(), serde_json::Value::String(e.value().clone())))
+        .collect();
+    if let Ok(text) = serde_json::to_string(&obj) {
+        let _ = std::fs::write(&path, text);
     }
 }
 
@@ -845,8 +893,15 @@ impl ChannelAdapter for SlackAdapter {
             .await?;
         if !is_raw_ts {
             if let Some(ts) = sent_ts {
-                self.logical_threads
-                    .insert(format!("{channel_id}|{thread_id}"), ts);
+                let key = format!("{channel_id}|{thread_id}");
+                let changed = self
+                    .logical_threads
+                    .insert(key.clone(), ts.clone())
+                    .map(|old| old != ts)
+                    .unwrap_or(true);
+                if changed {
+                    persist_logical_threads(&self.logical_threads);
+                }
             }
         }
         Ok(())

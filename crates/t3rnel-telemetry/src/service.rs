@@ -149,9 +149,17 @@ fn alert_envelope(alert: &FiredAlert) -> Envelope {
     let mut env = Envelope::new(Source::Telemetry(alert.source_label.clone()), alert.kind.clone());
     env.severity = alert.severity;
     let window_min = alert.window.num_minutes().max(1);
+    // Title shows a real sample (digits intact); the collapsed signature is
+    // only a grouping key and reads as noise ("gemini-#.#-flash").
+    let headline = alert
+        .samples
+        .first()
+        .map(|s| first_words(s, 10))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| alert.signature.clone());
     env.title = format!(
-        "{}: {} ×{} in {}m",
-        alert.rule, alert.signature, alert.count, window_min
+        "{} ×{} in {}m: {}",
+        alert.rule, alert.count, window_min, headline
     );
     let mut body = format!(
         "Rule `{}` fired: {} matching line(s) from `{}` in the last {}m.\n",
