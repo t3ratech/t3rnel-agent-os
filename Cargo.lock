@@ -5455,6 +5455,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3rnel-social"
+version = "0.6.4"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "dashmap",
+ "futures",
+ "hex",
+ "hmac",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "t3rnel-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-test",
+ "tracing",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "t3rnel-telemetry"
 version = "0.6.4"
 dependencies = [

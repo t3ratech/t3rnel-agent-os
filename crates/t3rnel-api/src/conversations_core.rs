@@ -591,19 +591,47 @@ impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
         Ok(item.id)
     }
 
-    async fn publish_permit(&self, approval_id: &str, body_sha256: &str) -> bool {
+    async fn publish_permit(
+        &self,
+        plugin_id: &str,
+        approval_id: &str,
+        body_sha256: &str,
+    ) -> bool {
         use crate::pending_actions::{self, PendingState};
         let Some(item) = pending_actions::get_pending(approval_id) else {
             return false;
         };
-        item.state == PendingState::Approved
-            && item.callback.as_deref() == Some("comms.publish.post")
-            && item.detail_ref.as_deref() == Some(body_sha256)
-            && item
-                .expires_at
-                .map(|e| e > chrono::Utc::now())
-                .unwrap_or(true)
+        publish_permit_matches(
+            item.state == PendingState::Approved,
+            item.agent.as_deref(),
+            plugin_id,
+            item.callback.as_deref(),
+            item.detail_ref.as_deref(),
+            item.expires_at,
+            body_sha256,
+        )
     }
+}
+
+/// `comms.publish.post` permit predicate (§9): an approval authorises only
+/// the plugin that raised it, only while it is Approved, still carries the
+/// `comms.publish.post` callback, its `detail_ref` binds the exact same
+/// body hash, and it has not expired. Extracted for unit testing — every
+/// clause is a distinct bypass vector.
+fn publish_permit_matches(
+    approved: bool,
+    owner: Option<&str>,
+    caller: &str,
+    callback: Option<&str>,
+    detail_ref: Option<&str>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    body_sha256: &str,
+) -> bool {
+    approved
+        && owner == Some(caller)
+        && callback == Some("comms.publish.post")
+        && detail_ref == Some(body_sha256)
+        && expires_at.map(|e| e > chrono::Utc::now()).unwrap_or(true)
 }
 
 /// Build the axum router. Mounted with the same middleware stack as the
@@ -631,6 +659,58 @@ mod tests {
         assert!(matches!(
             parse_source(&serde_json::json!({"type":"agent","id":"triage"})),
             Source::Agent(a) if a == "triage"
+        ));
+    }
+
+    #[test]
+    fn publish_permit_binds_owner_callback_hash_and_expiry() {
+        use chrono::{Duration, Utc};
+        let hash = "a".repeat(64);
+        let future = Some(Utc::now() + Duration::hours(1));
+        let past = Some(Utc::now() - Duration::hours(1));
+        // Happy path.
+        assert!(publish_permit_matches(
+            true,
+            Some("org.t3rnel.social"),
+            "org.t3rnel.social",
+            Some("comms.publish.post"),
+            Some(&hash),
+            future,
+            &hash,
+        ));
+        // Not approved.
+        assert!(!publish_permit_matches(
+            false, Some("p"), "p", Some("comms.publish.post"), Some(&hash), future, &hash,
+        ));
+        // Different plugin spending the approval.
+        assert!(!publish_permit_matches(
+            true, Some("org.a"), "org.b", Some("comms.publish.post"), Some(&hash), future, &hash,
+        ));
+        // Unowned approval (legacy/None agent) fails closed.
+        assert!(!publish_permit_matches(
+            true, None, "p", Some("comms.publish.post"), Some(&hash), future, &hash,
+        ));
+        // Wrong callback — an approval for something else.
+        assert!(!publish_permit_matches(
+            true, Some("p"), "p", Some("other.callback"), Some(&hash), future, &hash,
+        ));
+        // Hash mismatch — approval for different bytes.
+        assert!(!publish_permit_matches(
+            true,
+            Some("p"),
+            "p",
+            Some("comms.publish.post"),
+            Some(&"b".repeat(64)),
+            future,
+            &hash,
+        ));
+        // Expired.
+        assert!(!publish_permit_matches(
+            true, Some("p"), "p", Some("comms.publish.post"), Some(&hash), past, &hash,
+        ));
+        // No expiry set is allowed (operator chose no TTL).
+        assert!(publish_permit_matches(
+            true, Some("p"), "p", Some("comms.publish.post"), Some(&hash), None, &hash,
         ));
     }
 }

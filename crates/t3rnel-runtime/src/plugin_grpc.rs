@@ -275,10 +275,17 @@ pub trait CommsEmitPort: Send + Sync {
         summary: &str,
     ) -> Result<String, String>;
 
-    /// Check whether `approval_id` authorises publishing content whose hash
-    /// is `body_sha256`. True only when the ask was approved and the hash
-    /// matches the approved payload exactly.
-    async fn publish_permit(&self, approval_id: &str, body_sha256: &str) -> bool;
+    /// Check whether `approval_id` authorises the CALLING plugin
+    /// (`plugin_id`) to publish content whose hash is `body_sha256`. True
+    /// only when the ask was raised by that plugin, approved, and the hash
+    /// matches the approved payload exactly — an approval is not a bearer
+    /// token another plugin can spend.
+    async fn publish_permit(
+        &self,
+        plugin_id: &str,
+        approval_id: &str,
+        body_sha256: &str,
+    ) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -2291,7 +2298,11 @@ impl conversations_server::Conversations for PluginHostGrpc {
             return Err(Status::invalid_argument("approval_id and body_sha256 are required"));
         }
         let permitted = port
-            .publish_permit(req.approval_id.trim(), &req.body_sha256.to_lowercase())
+            .publish_permit(
+                &rt.plugin_id,
+                req.approval_id.trim(),
+                &req.body_sha256.to_lowercase(),
+            )
             .await;
         Ok(Response::new(PublishPermitResponse { permitted }))
     }

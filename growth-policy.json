@@ -63,6 +63,10 @@
    {
     "action": "fetch:session",
     "note": "Session reads run unattended; approved for agent-os on creation 2026-11-30."
+   },
+   {
+    "action": "fetch:json",
+    "note": "auto-graduated by the growth loop on proven clean executions (operator rule 2026-12-02)"
    }
   ],
   "approval_required": [

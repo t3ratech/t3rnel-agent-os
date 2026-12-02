@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Copyright (c) Teratech Solutions (Pvt) Ltd. All rights reserved.
+
+//! Zernio transport — the fabric's primary multi-platform provider.
+//!
+//! Ported from `scripts/zernio_publisher.py`: `GET /accounts` resolution,
+//! `POST /posts` with `platforms[]`/`mediaItems[]`, `GET /posts/{id}` status,
+//! `POST /media` multipart upload. Credential is `ZERNIO_API_KEY` (generic
+//! name; which brand it speaks for is the account's `credential_ref`, not
+//! the env var).
+//!
+//! Media sources: `url` passes through after net_guard validation;
+//! `bytes`/`path` upload via `/media` and post the returned URL.
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+
+use crate::error::{SocialError, SocialResult};
+use crate::net_guard;
+use crate::provider::{
+    Credential, MediaItem, MediaSource, PendingProgress, PostContent, PostResult, PostStatus,
+    PublishOutcome, SocialProvider,
+};
+use crate::types::{ActKind, ReadKind, SocialAccount};
+
+const DEFAULT_BASE: &str = "https://zernio.com/api/v1";
+
+/// Platforms Zernio can publish to. Route config decides preference; this
+/// list only says what the transport is capable of.
+pub const PLATFORMS: &[&str] = &[
+    "x",
+    "twitter",
+    "linkedin",
+    "facebook",
+    "instagram",
+    "threads",
+    "youtube",
+    "reddit",
+    "pinterest",
+    "tiktok",
+    "bluesky",
+    "mastodon",
+];
+
+/// Platforms that cannot publish text alone.
+const MEDIA_REQUIRED: &[&str] = &["instagram", "pinterest", "tiktok"];
+/// Platforms needing a title of their own.
+const NEEDS_TITLE: &[&str] = &["youtube"];
+/// Platforms needing a destination community.
+const NEEDS_SUBREDDIT: &[&str] = &["reddit"];
+
+pub struct ZernioProvider {
+    client: reqwest::Client,
+}
+
+impl ZernioProvider {
+    pub fn new() -> Self {
+        Self {
+            client: reqwest::Client::new(),
+        }
+    }
+
+    fn base(credential: &Credential) -> String {
+        credential
+            .field("base_url")
+            .unwrap_or(DEFAULT_BASE)
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    fn auth(credential: &Credential) -> SocialResult<reqwest::header::HeaderValue> {
+        let value = format!("Bearer {}", credential.secret.as_str());
+        reqwest::header::HeaderValue::from_str(&value).map_err(|e| {
+            SocialError::InvalidConfig(format!("zernio key is not a valid header: {e}"))
+        })
+    }
+
+    /// Resolve the Zernio account id for (platform, account label).
+    ///
+    /// `credential.field("account_id")` wins (explicit config). Otherwise the
+    /// account is looked up by platform + optional label/username match so a
+    /// reconnected account keeps working without an edit.
+    async fn resolve_account_id(
+        &self,
+        credential: &Credential,
+        account: &SocialAccount,
+    ) -> SocialResult<String> {
+        if let Some(id) = credential.field("account_id") {
+            return Ok(id.to_string());
+        }
+        let base = Self::base(credential);
+        let response = self
+            .client
+            .get(format!("{base}/accounts"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+            .send()
+            .await?;
+        let body: Value = response.json().await?;
+        let accounts = body
+            .get("accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        // Prefer an exact label/username match, then any active platform match.
+        let mut fallback: Option<String> = None;
+        for entry in &accounts {
+            if entry.get("platform").and_then(Value::as_str) != Some(account.platform.as_str()) {
+                continue;
+            }
+            if entry.get("isActive") != Some(&Value::Bool(true)) {
+                continue;
+            }
+            let id = entry.get("_id").and_then(Value::as_str).unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let username = entry
+                .pointer("/metadata/profileData/username")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let display = entry
+                .get("displayName")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(label) = &account.label {
+                if label == username || label == display {
+                    return Ok(id.to_string());
+                }
+            }
+            if fallback.is_none() {
+                fallback = Some(id.to_string());
+            }
+        }
+        fallback.ok_or_else(|| {
+            SocialError::AuthFailed(format!(
+                "no active {} account on this Zernio key",
+                account.platform
+            ))
+        })
+    }
+
+    /// Upload local/bytes media to Zernio, returning the hosted URL.
+    async fn upload_media(&self, credential: &Credential, item: &MediaItem) -> SocialResult<String> {
+        let (bytes, filename, mime) = match &item.source {
+            MediaSource::Bytes(b64) => {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| SocialError::InvalidMedia(format!("bad base64 media: {e}")))?;
+                (
+                    bytes,
+                    format!("media-{}.bin", uuid::Uuid::new_v4()),
+                    item.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
+                )
+            }
+            MediaSource::Path(path) => {
+                let bytes = tokio::fs::read(path).await.map_err(|e| {
+                    SocialError::InvalidMedia(format!("cannot read {path}: {e}"))
+                })?;
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "media".into());
+                let mime = item
+                    .mime
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".into());
+                (bytes, name, mime)
+            }
+            MediaSource::Url(_) => {
+                return Err(SocialError::InvalidMedia(
+                    "url media does not need upload".into(),
+                ))
+            }
+        };
+
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(filename)
+            .mime_str(&mime)
+            .map_err(|e| SocialError::InvalidMedia(format!("bad mime {mime}: {e}")))?;
+        let form = reqwest::multipart::Form::new().part("files", part);
+
+        let base = Self::base(credential);
+        let response = self
+            .client
+            .post(format!("{base}/media"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+            .multipart(form)
+            .send()
+            .await?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(SocialError::PlatformError(format!(
+                "zernio media upload HTTP {status}: {body}"
+            )));
+        }
+        body.pointer("/files/0/url")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                SocialError::PlatformError(format!("media upload returned no url: {body}"))
+            })
+    }
+
+    /// Turn a MediaItem into the `mediaItems[]` entry Zernio expects.
+    async fn media_entry(&self, credential: &Credential, item: &MediaItem) -> SocialResult<Value> {
+        let kind = item
+            .mime
+            .as_deref()
+            .map(|m| {
+                if m.starts_with("video") {
+                    "video"
+                } else {
+                    "image"
+                }
+            })
+            .unwrap_or("image");
+        let url = match &item.source {
+            MediaSource::Url(raw) => {
+                // net_guard before the URL is handed to Zernio: it will fetch
+                // this, so it must be publicly routable.
+                net_guard::guard_url(raw)?;
+                raw.clone()
+            }
+            _ => self.upload_media(credential, item).await?,
+        };
+        Ok(json!({"type": kind, "url": url}))
+    }
+
+    fn platform_entry(
+        &self,
+        account: &SocialAccount,
+        account_id: &str,
+        content: &PostContent,
+    ) -> SocialResult<Value> {
+        let platform = account.platform.as_str();
+        let mut entry = json!({
+            "platform": platform,
+            "accountId": account_id,
+        });
+        let mut specific = serde_json::Map::new();
+        if NEEDS_TITLE.contains(&platform) {
+            specific.insert(
+                "title".into(),
+                content
+                    .settings
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled")
+                    .into(),
+            );
+        }
+        if NEEDS_SUBREDDIT.contains(&platform) {
+            let subreddit = content
+                .settings
+                .get("subreddit")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if subreddit.is_empty() {
+                return Err(SocialError::InvalidConfig(format!(
+                    "{platform} posts need settings.subreddit"
+                )));
+            }
+            specific.insert("subreddit".into(), subreddit.into());
+        }
+        if !specific.is_empty() {
+            entry["platformSpecificData"] = Value::Object(specific);
+        }
+        Ok(entry)
+    }
+
+    fn extract_result(post: &Value) -> PostResult {
+        let platforms = post.get("platforms").and_then(Value::as_array);
+        let mut url = String::new();
+        if let Some(entries) = platforms {
+            for entry in entries {
+                if let Some(u) = entry.get("platformPostUrl").and_then(Value::as_str) {
+                    if !u.is_empty() {
+                        url = u.to_string();
+                        break;
+                    }
+                }
+            }
+        }
+        PostResult {
+            platform_post_id: post
+                .get("_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            platform_url: url,
+            metadata: post.clone(),
+        }
+    }
+}
+
+impl Default for ZernioProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl SocialProvider for ZernioProvider {
+    fn identifier(&self) -> &'static str {
+        "zernio"
+    }
+
+    fn platforms(&self) -> &'static [&'static str] {
+        PLATFORMS
+    }
+
+    fn credential_fields(&self) -> &'static [&'static str] {
+        &["account_id", "base_url"]
+    }
+
+    async fn publish(
+        &self,
+        account: &SocialAccount,
+        credential: &Credential,
+        content: PostContent,
+    ) -> SocialResult<PublishOutcome> {
+        let platform = account.platform.as_str();
+        if MEDIA_REQUIRED.contains(&platform) && content.media.is_empty() {
+            return Err(SocialError::InvalidConfig(format!(
+                "{platform} cannot publish without media"
+            )));
+        }
+
+        let account_id = self.resolve_account_id(credential, account).await?;
+
+        let mut media_items = Vec::with_capacity(content.media.len());
+        for item in &content.media {
+            media_items.push(self.media_entry(credential, item).await?);
+        }
+
+        let mut body = json!({
+            "content": content.text,
+            "platforms": [self.platform_entry(account, &account_id, &content)?],
+        });
+        if !media_items.is_empty() {
+            body["mediaItems"] = Value::Array(media_items);
+        }
+        // publishNow unless the caller asked for a draft/scheduled shape.
+        let publish_now = content
+            .settings
+            .get("publish_now")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if publish_now {
+            body["publishNow"] = Value::Bool(true);
+        }
+
+        let base = Self::base(credential);
+        let response = self
+            .client
+            .post(format!("{base}/posts"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        let payload: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let message = payload
+                .get("error")
+                .or_else(|| payload.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            return Err(SocialError::PlatformError(format!(
+                "zernio POST /posts HTTP {status}: {message}"
+            )));
+        }
+
+        let post = payload.get("post").cloned().unwrap_or(payload);
+        let post_status = post.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        match post_status {
+            "published" | "posted" | "live" => Ok(PublishOutcome::Published(Self::extract_result(&post))),
+            "failed" | "error" => Err(SocialError::PlatformError(format!(
+                "zernio post failed: {}",
+                post.to_string().chars().take(300).collect::<String>()
+            ))),
+            // scheduled/processing/draft-under-review: accepted, poll later.
+            _ => Ok(PublishOutcome::Accepted {
+                pending_data: json!({"post_id": post.get("_id")}),
+            }),
+        }
+    }
+
+    async fn check_progress(
+        &self,
+        _account: &SocialAccount,
+        credential: &Credential,
+        pending_data: Value,
+    ) -> SocialResult<PendingProgress> {
+        let post_id = pending_data
+            .get("post_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SocialError::InvalidConfig("pending_data lacks post_id".into()))?;
+        let base = Self::base(credential);
+        let response = self
+            .client
+            .get(format!("{base}/posts/{post_id}"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+            .send()
+            .await?;
+        let payload: Value = response.json().await?;
+        let post = payload.get("post").cloned().unwrap_or(payload);
+        match post.get("status").and_then(Value::as_str).unwrap_or("unknown") {
+            "published" | "posted" | "live" => {
+                Ok(PendingProgress::Completed(Self::extract_result(&post)))
+            }
+            "failed" | "error" => Err(SocialError::PlatformError(format!(
+                "zernio post {post_id} failed: {}",
+                post.to_string().chars().take(300).collect::<String>()
+            ))),
+            _ => Ok(PendingProgress::Pending {
+                pending_data: json!({"post_id": post_id}),
+            }),
+        }
+    }
+
+    async fn read(
+        &self,
+        _account: &SocialAccount,
+        credential: &Credential,
+        kind: ReadKind,
+        query: Value,
+    ) -> SocialResult<Value> {
+        match kind {
+            ReadKind::PostStatus => {
+                let post_id = query
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                let base = Self::base(credential);
+                let response = self
+                    .client
+                    .get(format!("{base}/posts/{post_id}"))
+                    .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+                    .send()
+                    .await?;
+                let payload: Value = response.json().await?;
+                Ok(match payload.get("post") {
+                    Some(post) => match post.get("status").and_then(Value::as_str) {
+                        Some("published") | Some("posted") | Some("live") => {
+                            serde_json::to_value(PostStatus::Published(Self::extract_result(post)))?
+                        }
+                        Some("failed") | Some("error") => serde_json::to_value(PostStatus::Failed {
+                            reason: post.to_string().chars().take(300).collect(),
+                        })?,
+                        _ => serde_json::to_value(PostStatus::Processing {
+                            pending_data: json!({"post_id": post_id}),
+                        })?,
+                    },
+                    None => serde_json::to_value(PostStatus::NotFound)?,
+                })
+            }
+            ReadKind::AccountStatus => {
+                let base = Self::base(credential);
+                let response = self
+                    .client
+                    .get(format!("{base}/accounts"))
+                    .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+                    .send()
+                    .await?;
+                let body: Value = response.json().await?;
+                Ok(json!({"accounts": body.get("accounts").cloned().unwrap_or(Value::Null)}))
+            }
+            _ => Err(SocialError::InvalidConfig(format!(
+                "zernio does not implement {kind:?}"
+            ))),
+        }
+    }
+
+    async fn act(
+        &self,
+        _account: &SocialAccount,
+        _credential: &Credential,
+        _kind: ActKind,
+        _payload: Value,
+    ) -> SocialResult<Value> {
+        Err(SocialError::InvalidConfig(
+            "zernio acts are not implemented yet".into(),
+        ))
+    }
+
+    fn classify_error(&self, status: u16, body: &str) -> Option<SocialError> {
+        if status == 429 {
+            return Some(SocialError::RateLimited(60));
+        }
+        if status == 401 || status == 403 {
+            return Some(SocialError::AuthFailed(format!(
+                "zernio auth HTTP {status}: {}",
+                body.chars().take(200).collect::<String>()
+            )));
+        }
+        None
+    }
+}

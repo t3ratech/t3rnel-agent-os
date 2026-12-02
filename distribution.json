@@ -1,80 +1,86 @@
 {
- "product": "t3rnel-agent-os",
- "note": "Where the public t3rnel-agent-os repo and its docs are listed. Free destinations only; paid-only surfaces are recorded ineligible by vetting, not listed here.",
  "destinations": [
   {
+   "auth": "account",
    "id": "product-hunt",
+   "kind": "launch",
    "name": "Product Hunt",
-   "url": "https://www.producthunt.com/posts/t3rnel-agent-os",
-   "kind": "launch",
-   "auth": "account",
-   "state": "not-started"
+   "state": "not-started",
+   "url": "https://www.producthunt.com/posts/t3rnel-agent-os"
   },
   {
+   "auth": "account",
+   "evaluated_at": "2026-12-02T02:26:58.253Z",
    "id": "openalternative",
+   "kind": "directory",
    "name": "OpenAlternative",
+   "note": "Open-source only \u2014 agent-os is GPL, eligible.",
+   "state": "evaluated",
    "url": "https://openalternative.co",
-   "kind": "directory",
-   "auth": "account",
-   "state": "not-started",
-   "note": "Open-source only — agent-os is GPL, eligible."
+   "verdict": "deferred",
+   "verdict_note": "deferred \u2014 OpenAlternative URL is the homepage only. No submission page, free tier info, or indexing policy visible in context. Need to locate a submit page or pricing info to verify."
   },
   {
+   "auth": "account",
    "id": "alternativeto",
+   "kind": "directory",
    "name": "AlternativeTo",
-   "url": "https://alternativeto.net",
-   "kind": "directory",
-   "auth": "account",
-   "state": "not-started"
-  },
-  {
-   "id": "slant",
-   "name": "Slant",
-   "url": "https://www.slant.co",
-   "kind": "directory",
-   "auth": "account",
-   "state": "not-started"
-  },
-  {
-   "id": "theresanaiforthat",
-   "name": "There's An AI For That",
-   "url": "https://theresanaiforthat.com",
-   "kind": "directory",
-   "auth": "account",
-   "state": "not-started"
-  },
-  {
-   "id": "awesome-ai-agents",
-   "name": "Awesome AI Agents (PR)",
-   "url": "https://github.com/topics/awesome-ai-agents",
-   "kind": "awesome-list-pr",
-   "auth": "github",
-   "state": "not-started"
-  },
-  {
-   "id": "dev-to-article",
-   "name": "dev.to launch article",
-   "url": "https://dev.to/t3ratech",
-   "kind": "article",
-   "auth": "account",
-   "state": "not-started"
-  },
-  {
-   "id": "show-hn",
-   "name": "Show HN",
-   "url": "https://news.ycombinator.com/show",
-   "kind": "launch",
-   "auth": "account",
    "state": "not-started",
-   "note": "One-shot launch post; operator approval required."
+   "url": "https://alternativeto.net"
   },
   {
-   "id": "indie-hackers",
-   "name": "Indie Hackers",
-   "url": "https://www.indiehackers.com",
-   "kind": "community",
+   "auth": "account",
+   "id": "slant",
+   "kind": "directory",
+   "name": "Slant",
+   "state": "not-started",
+   "url": "https://www.slant.co"
+  },
+  {
+   "auth": "account",
+   "evaluated_at": "2026-12-02T02:26:58.248Z",
+   "id": "theresanaiforthat",
+   "kind": "directory",
+   "name": "There's An AI For That",
+   "state": "evaluated",
+   "url": "https://theresanaiforthat.com",
+   "verdict": "deferred",
+   "verdict_note": "deferred \u2014 There's An AI For That URL is a launch/submission page, but no evidence in context of free tier, indexing policy, category fit, or whether it accepts products like \"config\". Need to inspect"
+  },
+  {
+   "auth": "github",
+   "id": "awesome-ai-agents",
+   "kind": "awesome-list-pr",
+   "name": "Awesome AI Agents (PR)",
+   "state": "not-started",
+   "url": "https://github.com/topics/awesome-ai-agents"
+  },
+  {
+   "auth": "account",
+   "id": "dev-to-article",
+   "kind": "article",
+   "name": "dev.to launch article",
+   "state": "not-started",
+   "url": "https://dev.to/t3ratech"
+  },
+  {
+   "auth": "account",
+   "id": "show-hn",
+   "kind": "launch",
+   "name": "Show HN",
+   "note": "One-shot launch post; operator approval required.",
+   "state": "not-started",
+   "url": "https://news.ycombinator.com/show"
+  },
+  {
    "auth": "session",
-   "state": "not-started"
+   "id": "indie-hackers",
+   "kind": "community",
+   "name": "Indie Hackers",
+   "state": "not-started",
+   "url": "https://www.indiehackers.com"
   }
- ]
+ ],
+ "note": "Where the public t3rnel-agent-os repo and its docs are listed. Free destinations only; paid-only surfaces are recorded ineligible by vetting, not listed here.",
+ "product": "t3rnel-agent-os"
 }
