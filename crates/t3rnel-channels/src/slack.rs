@@ -480,6 +480,18 @@ impl SlackAdapter {
     }
 }
 
+/// Slack message timestamps look like `1727000000.000100` — digits, a dot,
+/// digits. Anything else is a logical thread key.
+fn is_slack_ts(s: &str) -> bool {
+    let mut parts = s.split('.');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), None) if !a.is_empty() && !b.is_empty()
+            && a.chars().all(|c| c.is_ascii_digit())
+            && b.chars().all(|c| c.is_ascii_digit())
+    )
+}
+
 #[async_trait]
 impl ChannelAdapter for SlackAdapter {
     fn name(&self) -> &str {
@@ -818,9 +830,7 @@ impl ChannelAdapter for SlackAdapter {
         };
         // `thread_id` may be a raw Slack ts or a logical key; a logical key
         // with no mapped parent posts top-level and becomes the parent.
-        let is_raw_ts = thread_id
-            .split('.')
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        let is_raw_ts = is_slack_ts(thread_id);
         let thread_ts = if is_raw_ts {
             Some(thread_id.to_string())
         } else {
@@ -1251,6 +1261,40 @@ mod tests {
         assert!(!is_duplicate_envelope(&cache, "envelope-c"));
         // Each unique envelope_id should be seen exactly once.
         assert_eq!(cache.len(), 3);
+    }
+
+    #[test]
+    fn test_is_slack_ts() {
+        assert!(is_slack_ts("1727000000.000100"));
+        assert!(is_slack_ts("1.2"));
+        assert!(!is_slack_ts("moltbook:post:42"));
+        assert!(!is_slack_ts("123"));
+        assert!(!is_slack_ts("1.2.3"));
+        assert!(!is_slack_ts("abc.def"));
+        assert!(!is_slack_ts(""));
+    }
+
+    #[test]
+    fn test_logical_thread_ts_binding() {
+        let adapter = SlackAdapter::new(
+            "xapp-test".to_string(),
+            "xoxb-test".to_string(),
+            vec![],
+            true,
+            24,
+            true,
+        );
+        assert_eq!(adapter.logical_thread_ts("C1", "moltbook:post:1"), None);
+        adapter.logical_threads.insert(
+            "C1|moltbook:post:1".to_string(),
+            "1727000000.000100".to_string(),
+        );
+        assert_eq!(
+            adapter.logical_thread_ts("C1", "moltbook:post:1"),
+            Some("1727000000.000100".to_string())
+        );
+        // Keys are per-channel: same thread key in another channel misses.
+        assert_eq!(adapter.logical_thread_ts("C2", "moltbook:post:1"), None);
     }
 
     #[test]

@@ -310,6 +310,7 @@ impl ChannelDirectory for SlackDirectory {
 
 #[cfg(test)]
 mod tests {
+    use super::SlackDirectory;
     // Live-API tests are exercised through the reconciler integration;
     // unit coverage lives in t3rnel-conversations for the ledger/reconcile
     // logic. Slack-specific parsing is covered by the conversations.list
