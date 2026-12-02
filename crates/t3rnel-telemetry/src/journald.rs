@@ -132,7 +132,7 @@ impl JournaldCollector {
                 source: unit.label.clone(),
                 ts: Utc::now(),
                 severity: classify_level(l),
-                text: l.trim().to_string(),
+                text: strip_ansi(l.trim()),
             })
             .collect();
         if lines.len() > unit.max_lines {

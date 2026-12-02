@@ -119,7 +119,7 @@ fn glob_match(pat: &str, text: &str) -> bool {
 
 /// Coalescing signature: normalized line (lowercase, digits collapsed) so
 /// "error at 10.0.0.1" and "error at 10.0.0.2" count as the same incident.
-fn signature_of(line: &str) -> String {
+pub(crate) fn signature_of(line: &str) -> String {
     let mut out = String::with_capacity(96);
     let mut last_digit = false;
     for c in line.chars() {

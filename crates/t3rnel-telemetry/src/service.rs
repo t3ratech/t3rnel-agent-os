@@ -3,10 +3,11 @@
 //! should push into `t3rnel-conversations` (the API layer does the emit —
 //! this crate never holds a sender).
 
-use crate::engine::{source_label, AlertEngine, AlertRule, FiredAlert};
+use crate::engine::{signature_of, source_label, AlertEngine, AlertRule, FiredAlert};
 use crate::journald::{JournaldCollector, JournaldUnit};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use t3rnel_conversations::{DataClass, Envelope, Severity, Source, Trust};
 use t3rnel_types::config::{TelemetryConfig, TelemetryRule as ConfigRule};
 use tracing::debug;
@@ -108,9 +109,12 @@ impl TelemetryService {
         let lines = collector.poll().await;
         let now = Utc::now();
         let mut out = Vec::new();
-        let mut line_count = 0usize;
         // `/ack` silences (§6.4): acknowledged signatures don't re-alert.
         let active_silences = self.silences.active_keys(now);
+        // Coalesce warn+ line envelopes by (source, signature) so a repeated
+        // transport/log storm is one digest item with a count, not one per line.
+        let mut line_groups: Vec<(String, Severity, usize, String)> = Vec::new();
+        let mut group_index: HashMap<(String, String), usize> = HashMap::new();
 
         for line in &lines {
             // Alert engine sees every line (rules choose their own floor).
@@ -120,26 +124,50 @@ impl TelemetryService {
                 }
                 out.push(alert_envelope(&alert));
             }
-            if self.emit_lines
-                && line.severity >= Severity::Warn
-                && line_count < self.max_lines_per_tick
-            {
-                line_count += 1;
-                out.push(line_envelope(line));
+            if self.emit_lines && line.severity >= Severity::Warn {
+                let sig = signature_of(&line.text);
+                let key = (line.source.clone(), sig);
+                match group_index.get(&key) {
+                    Some(&i) => {
+                        let g = &mut line_groups[i];
+                        if line.severity > g.1 {
+                            g.1 = line.severity;
+                        }
+                        g.2 += 1;
+                    }
+                    None => {
+                        group_index.insert(key, line_groups.len());
+                        line_groups.push((
+                            line.source.clone(),
+                            line.severity,
+                            1,
+                            line.text.clone(),
+                        ));
+                    }
+                }
             }
         }
-        if line_count >= self.max_lines_per_tick && lines.iter().any(|l| l.severity >= Severity::Warn) {
-            debug!("telemetry: line-envelope cap hit; some warn+ lines not emitted");
+        let group_total = line_groups.len();
+        for (source, severity, count, text) in line_groups.into_iter().take(self.max_lines_per_tick) {
+            out.push(line_envelope(&source, severity, count, &text));
+        }
+        if group_total > self.max_lines_per_tick {
+            debug!("telemetry: line-envelope cap hit; some warn signatures not emitted");
         }
         out
     }
 }
 
-fn line_envelope(line: &RawLine) -> Envelope {
-    let mut env = Envelope::new(Source::Telemetry(line.source.clone()), "telemetry.line");
-    env.severity = line.severity;
-    env.title = format!("{}: {}", line.source, first_words(&line.text, 8));
-    env.body = line.text.clone();
+fn line_envelope(source: &str, severity: Severity, count: usize, text: &str) -> Envelope {
+    let mut env = Envelope::new(Source::Telemetry(source.to_string()), "telemetry.line");
+    env.severity = severity;
+    let headline = first_words(text, 8);
+    env.title = if count > 1 {
+        format!("{} ×{}: {}", source, count, headline)
+    } else {
+        format!("{}: {}", source, headline)
+    };
+    env.body = text.to_string();
     env.data_class = DataClass::Public;
     env.trust = Trust::CoreAuthored;
     env

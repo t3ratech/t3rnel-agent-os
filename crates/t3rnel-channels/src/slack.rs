@@ -367,7 +367,7 @@ impl SlackAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("chat.postMessage: {e}"))?
+            .map_err(|e| format!("chat.postMessage: {e:?}"))?
             .json()
             .await
             .map_err(|e| format!("chat.postMessage: bad json: {e}"))?;

@@ -8,7 +8,7 @@
 //! and records every delivery attempt in the durable outbox.
 
 use crate::breaker::BreakerRegistry;
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, strip_ansi};
 use crate::escape::render_slack_body;
 use crate::outbox::Outbox;
 use crate::router::{destination_ceiling, parse_destination, RouteTable};
@@ -16,6 +16,7 @@ use crate::scrub::{scrub_envelope, ScrubReport};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -570,29 +571,79 @@ fn render_for(platform: &str, env: &Envelope) -> String {
     format!("{title}{body}{links}")
 }
 
-/// Render a buffered digest: one compact line per envelope, capped so a busy
-/// window can't produce an unreadable wall of text.
+/// Render a buffered digest: one compact line per signature, capped so a busy
+/// window can't produce an unreadable wall of text. Repeated signatures are
+/// collapsed with a count so a warn storm reads as one line, not hundreds.
 fn render_digest(dest: &str, envs: &[&Envelope], dropped: usize) -> String {
     const MAX_LINES: usize = 20;
     let mut out = format!("*Digest → {dest}* — {} item(s)\n", envs.len());
-    for env in envs.iter().take(MAX_LINES) {
+    let mut groups: Vec<(String, String, usize)> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for env in envs {
         let title = if env.title.is_empty() { env.kind.clone() } else { env.title.clone() };
         let body_first = env.body.lines().next().unwrap_or("");
         let snippet: String = body_first.chars().take(160).collect();
-        let line = if snippet.is_empty() {
-            format!("• {title}\n")
-        } else {
-            format!("• {title} — {snippet}\n")
-        };
-        out.push_str(&line);
+        let title = strip_ansi(&title);
+        let snippet = strip_ansi(&snippet);
+        let sig = digest_signature(&format!("{title} {snippet}"));
+        match index.get(&sig) {
+            Some(&i) => groups[i].2 += 1,
+            None => {
+                index.insert(sig, groups.len());
+                groups.push((title, snippet, 1));
+            }
+        }
     }
-    if envs.len() > MAX_LINES {
-        out.push_str(&format!("• …and {} more\n", envs.len() - MAX_LINES));
+    for (title, snippet, count) in groups.iter().take(MAX_LINES) {
+        let line = if snippet.is_empty() {
+            format!("• {title}")
+        } else {
+            format!("• {title} — {snippet}")
+        };
+        if *count > 1 {
+            out.push_str(&format!("{line} ×{count}\n"));
+        } else {
+            out.push_str(&format!("{line}\n"));
+        }
+    }
+    let remaining = groups.len().saturating_sub(MAX_LINES);
+    if remaining > 0 {
+        out.push_str(&format!("• …and {remaining} more\n"));
     }
     if dropped > 0 {
         out.push_str(&format!("({dropped} item(s) withheld by destination policy)\n"));
     }
     out
+}
+
+/// Normalized grouping key: lowercase, digits collapsed, whitespace folded.
+fn digest_signature(s: &str) -> String {
+    let mut out = String::with_capacity(120);
+    let mut last_digit = false;
+    let mut last_space = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !last_digit {
+                out.push('#');
+            }
+            last_digit = true;
+            last_space = false;
+        } else if c.is_whitespace() {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+            }
+            last_space = true;
+            last_digit = false;
+        } else {
+            out.extend(c.to_lowercase());
+            last_digit = false;
+            last_space = false;
+        }
+        if out.len() >= 120 {
+            break;
+        }
+    }
+    out.trim().to_string()
 }
 
 #[cfg(test)]
@@ -764,5 +815,38 @@ mod tests {
         assert_eq!(parse_digest_window(Some("1d")), Duration::from_secs(86400));
         assert_eq!(parse_digest_window(None), Duration::from_secs(3600));
         assert_eq!(parse_digest_window(Some("bogus")), Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn digest_strips_ansi_and_collapses_repeats() {
+        let mk = |title: &str, body: &str| {
+            let mut e = Envelope::new(
+                Source::Telemetry("unit:t3rnel-daemon.service".into()),
+                "telemetry.line",
+            );
+            e.title = title.into();
+            e.body = body.into();
+            e
+        };
+        let envs = vec![
+            mk(
+                "unit:t3rnel-daemon.service: \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed",
+                "\u{1b}[2m2026-12-02T11:47:50Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed dest=slack:#sys-alerts",
+            ),
+            mk(
+                "unit:t3rnel-daemon.service: \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed",
+                "\u{1b}[2m2026-12-02T11:48:00Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed dest=slack:#sys-alerts",
+            ),
+            mk(
+                "unit:t3rnel-daemon.service: \u{1b}[33m WARN\u{1b}[0m mail mirror: poll failed",
+                "\u{1b}[2m2026-12-02T11:47:53Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m mail mirror: poll failed mirror=teratech",
+            ),
+        ];
+        let refs: Vec<&Envelope> = envs.iter().collect();
+        let out = render_digest("slack:#sys-health", &refs, 0);
+        assert!(!out.contains('\u{1b}'), "ansi must be stripped: {out}");
+        assert!(out.contains("×2"), "repeats must collapse with a count: {out}");
+        assert!(out.contains("delivery failed"), "{out}");
+        assert!(out.contains("mail mirror: poll failed"), "{out}");
     }
 }

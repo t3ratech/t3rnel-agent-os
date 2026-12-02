@@ -125,6 +125,7 @@ async fn run_mirror(
     };
     let mut state = MirrorState::load(&state_path);
     let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .user_agent("t3rnel-mail-mirror")
         .build()
@@ -224,7 +225,7 @@ async fn poll_once(
         .bearer_auth(api_key)
         .send()
         .await
-        .map_err(|e| format!("list: {e}"))?;
+        .map_err(|e| format!("list: {e:?}"))?;
     if !resp.status().is_success() {
         return Err(format!("list HTTP {}", resp.status()));
     }
@@ -301,7 +302,7 @@ async fn fetch_message(
         .bearer_auth(api_key)
         .send()
         .await
-        .map_err(|e| format!("get: {e}"))?;
+        .map_err(|e| format!("get: {e:?}"))?;
     if !resp.status().is_success() {
         // Fall back to list-row fields if the detail endpoint refuses.
         return Ok(message_from_row(row));

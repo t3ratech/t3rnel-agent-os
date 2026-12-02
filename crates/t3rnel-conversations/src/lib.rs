@@ -20,7 +20,9 @@ pub mod scrub;
 pub mod service;
 pub mod silence;
 
-pub use envelope::{DataClass, Envelope, Link, PayloadRef, Severity, Source, Trust, ENVELOPE_SCHEMA};
+pub use envelope::{
+    strip_ansi, DataClass, Envelope, Link, PayloadRef, Severity, Source, Trust, ENVELOPE_SCHEMA,
+};
 pub use ledger::{ChannelLedger, LedgerEntry};
 pub use outbox::{Outbox, OutboxEntry, OutboxState};
 pub use reconcile::{ReconcileAction, Reconciler};

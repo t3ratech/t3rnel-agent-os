@@ -191,3 +191,43 @@ impl Envelope {
         matches!(self.source, Source::Core)
     }
 }
+
+/// Remove ANSI escape sequences so log/digest text is readable in Slack and
+/// signatures normalize. Handles CSI (`ESC [ params final-byte`) and
+/// single-char escapes (`ESC <char>`); other bytes pass through.
+pub fn strip_ansi(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0x1b {
+            i += 1;
+            if i < b.len() && b[i] == b'[' {
+                i += 1;
+                while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                    i += 1;
+                }
+                i += 1;
+            } else if i < b.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let ch_len = utf8_len(b[i]);
+        out.push_str(&s[i..(i + ch_len).min(s.len())]);
+        i += ch_len;
+    }
+    out
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first >> 5 == 0b110 {
+        2
+    } else if first >> 4 == 0b1110 {
+        3
+    } else {
+        4
+    }
+}

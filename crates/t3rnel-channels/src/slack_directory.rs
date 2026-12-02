@@ -25,6 +25,7 @@ impl SlackDirectory {
         Self {
             bot_token: Zeroizing::new(bot_token),
             client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(30))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
@@ -42,7 +43,7 @@ impl SlackDirectory {
             .query(query)
             .send()
             .await
-            .map_err(|e| format!("{method}: transport: {e}"))?;
+            .map_err(|e| format!("{method}: transport: {e:?}"))?;
         let json: serde_json::Value = resp
             .json()
             .await
@@ -62,7 +63,7 @@ impl SlackDirectory {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("{method}: transport: {e}"))?;
+            .map_err(|e| format!("{method}: transport: {e:?}"))?;
         let status = resp.status();
         let json: serde_json::Value = resp
             .json()
