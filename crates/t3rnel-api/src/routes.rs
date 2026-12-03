@@ -61,6 +61,9 @@ pub struct AppState {
     /// makes into it. Always present in a running daemon; `None` only in tests that
     /// do not touch plugins.
     pub plugin_dispatch: Option<Arc<t3rnel_runtime::plugin_grpc::PluginDispatch>>,
+    /// Social transport fabric (t3rnel-social): providers, budget ledger,
+    /// destination queue. `None` when `[social]` declares no accounts.
+    pub social_fabric: Option<Arc<crate::social_fabric::SocialFabric>>,
 }
 
 /// State of an IDE command session.

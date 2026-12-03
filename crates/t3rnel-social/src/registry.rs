@@ -128,6 +128,7 @@ mod tests {
             provider: None,
             label: None,
             credential_ref: "K".into(),
+            credential_fields: std::collections::HashMap::new(),
             policy: None,
             disabled: false,
         }

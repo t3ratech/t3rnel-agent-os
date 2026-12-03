@@ -12,6 +12,7 @@ members = [
     "crates/t3rnel-cli",
     "crates/t3rnel-channels",
     "crates/t3rnel-social",
+    "crates/social-guard",
     "crates/t3rnel-conversations",
     "crates/t3rnel-telemetry",
     "crates/t3rnel-migrate",

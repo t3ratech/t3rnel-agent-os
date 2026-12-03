@@ -1,0 +1,8 @@
+[package]
+name = "social-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure content-safety rules shared by every social publisher"
+
+[dependencies]

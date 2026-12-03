@@ -8,58 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A configured publishing account: one identity on one platform.
-///
-/// Brands are configuration, not env-var names: an install running two brands
-/// declares two accounts; the credential names stay generic.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SocialAccount {
-    /// Stable account id, e.g. `x_t3ratech`, `linkedin_teratech`, `moltbook_main`.
-    pub id: String,
-    /// Platform key matching a provider, e.g. `x`, `linkedin`, `moltbook`.
-    pub platform: String,
-    /// Which provider transport serves this account. Defaults to the
-    /// platform's primary provider; failover rewrites this, never the caller.
-    pub provider: Option<String>,
-    /// Display name / handle for audit and console output.
-    #[serde(default)]
-    pub label: Option<String>,
-    /// Credential reference — a secret key name or vault reference the host
-    /// resolves. Never the secret itself.
-    pub credential_ref: String,
-    /// Editorial class rules registered for this account (spacing, caps).
-    /// See `budget::AccountPolicy`.
-    #[serde(default)]
-    pub policy: Option<crate::budget::AccountPolicy>,
-    /// Disabled accounts are refused at the gate, not at the provider.
-    #[serde(default)]
-    pub disabled: bool,
-}
-
-/// A route: platform → ordered providers. The fabric picks the first
-/// provider whose quota and circuit state allow it (plan §4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SocialRoute {
-    pub platform: String,
-    /// Provider ids in preference order. Empty means "platform default".
-    #[serde(default)]
-    pub providers: Vec<String>,
-}
-
-/// What kind of post this is. Strategy labels intent; the fabric enforces
-/// declared per-class rules (spacing, caps) for every caller alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PostClass {
-    /// Earned/organic material: launches, technical write-ups, community value.
-    OrganicMaterial,
-    /// Direct promotion: offers, discounts, product pushes.
-    Promo,
-    /// A reply in a thread; counts against reply caps, not post caps.
-    Reply,
-    /// Operator-authored or approved one-off.
-    Manual,
-}
+// Config-facing types live in t3rnel-types so the kernel can hold them in
+// `KernelConfig.social` without depending on this crate.
+pub use t3rnel_types::social::{PostClass, SocialAccount, SocialRoute};
 
 /// Lifecycle of a destination record (plan §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +46,11 @@ pub struct DestinationRecord {
     pub platform_post_id: Option<String>,
     pub platform_url: Option<String>,
     pub last_error: Option<String>,
+    /// Serialized PostContent, persisted so the scheduler can deliver a
+    /// record that was enqueued for a future `scheduled_for` — the queue is
+    /// durable, the request is not.
+    #[serde(default)]
+    pub content_json: Option<serde_json::Value>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }

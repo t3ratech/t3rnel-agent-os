@@ -16,8 +16,8 @@
 //! - [`net_guard`] refuses non-public fetch targets (§22.7).
 
 pub mod budget;
-pub mod config;
 pub mod error;
+pub mod file_store;
 pub mod net_guard;
 pub mod provider;
 pub mod providers;
@@ -28,6 +28,7 @@ pub mod registry;
 pub mod types;
 
 pub use error::{SocialError, SocialResult};
+pub use t3rnel_types::social::{AccountPolicy, AccountRules, BudgetLimits, ClassRule, ClassSpacing, PostClass, SocialAccount, SocialConfig, SocialRoute};
 pub use provider::{
     Credential, MediaItem, MediaSource, PendingProgress, PostContent, PostResult, PostStatus,
     PublishOutcome, SocialProvider,

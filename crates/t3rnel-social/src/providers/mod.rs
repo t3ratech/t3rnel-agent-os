@@ -5,7 +5,14 @@
 //! plus one registry line — never an edit to an existing provider.
 
 pub mod buffer;
+pub mod moltbook;
+pub mod moltbook_solver;
+pub mod typefully;
+pub mod upload_post;
 pub mod zernio;
 
 pub use buffer::BufferProvider;
+pub use moltbook::MoltbookProvider;
+pub use typefully::TypefullyProvider;
+pub use upload_post::UploadPostProvider;
 pub use zernio::ZernioProvider;

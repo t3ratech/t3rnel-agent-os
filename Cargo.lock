@@ -4783,6 +4783,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "social-guard"
+version = "0.6.4"
+
+[[package]]
 name = "socket2"
 version = "0.5.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5025,6 +5029,7 @@ dependencies = [
  "t3rnel-prompts",
  "t3rnel-runtime",
  "t3rnel-skills",
+ "t3rnel-social",
  "t3rnel-telemetry",
  "t3rnel-types",
  "t3rnel-wire",

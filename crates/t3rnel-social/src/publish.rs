@@ -125,8 +125,18 @@ impl Publisher {
                 &request.account.platform,
                 request.class,
                 request.scheduled_for,
+                serde_json::to_value(&request.content).ok(),
             )
             .await?;
+
+        // Future-scheduled posts wait for the fabric's scheduler tick;
+        // delivering now would publish them early.
+        if request
+            .scheduled_for
+            .is_some_and(|t| t > chrono::Utc::now())
+        {
+            return Ok(record);
+        }
 
         self.deliver(&record.id, &request).await
     }
@@ -489,6 +499,7 @@ mod tests {
             provider: None,
             label: None,
             credential_ref: "K".into(),
+            credential_fields: std::collections::HashMap::new(),
             policy: None,
             disabled: false,
         }

@@ -21,6 +21,7 @@ pub mod model_catalog;
 pub mod scheduler;
 pub mod sentinel;
 pub mod serde_compat;
+pub mod social;
 pub mod taint;
 pub mod tool;
 pub mod tool_compat;

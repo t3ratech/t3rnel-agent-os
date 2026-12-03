@@ -51,6 +51,16 @@ pub enum SocialError {
     #[error("unconfirmed: {0}")]
     Unconfirmed(String),
 
+    /// The platform's interactive verification (Moltbook's `/verify`
+    /// challenge) could not be completed. Distinct from a generic platform
+    /// error because repeated failures suspend the account — callers count
+    /// these and stop well before the platform's limit.
+    #[error("verification failed: {0}")]
+    Verification(String),
+
     #[error("internal error: {0}")]
     Internal(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }

@@ -111,6 +111,7 @@ impl Queue {
         platform: &str,
         class: PostClass,
         scheduled_for: Option<chrono::DateTime<chrono::Utc>>,
+        content_json: Option<serde_json::Value>,
     ) -> SocialResult<DestinationRecord> {
         let now = Utc::now();
         let record = DestinationRecord {
@@ -126,6 +127,7 @@ impl Queue {
             platform_post_id: None,
             platform_url: None,
             last_error: None,
+            content_json,
             created_at: now,
             updated_at: now,
         };
@@ -207,7 +209,7 @@ mod tests {
     async fn enqueue_persists_queued_record() {
         let q = Queue::new(Arc::new(MemoryStore::new()));
         let r = q
-            .enqueue("hash1", "acct", "x", PostClass::Promo, None)
+            .enqueue("hash1", "acct", "x", PostClass::Promo, None, None)
             .await
             .unwrap();
         assert_eq!(r.state, DestinationState::Queued);
@@ -218,7 +220,7 @@ mod tests {
     async fn scheduled_record_not_due_until_time() {
         let q = Queue::new(Arc::new(MemoryStore::new()));
         let future = Utc::now() + chrono::Duration::hours(1);
-        q.enqueue("h", "a", "x", PostClass::Manual, Some(future))
+        q.enqueue("h", "a", "x", PostClass::Manual, Some(future), None)
             .await
             .unwrap();
         assert!(q.due().await.unwrap().is_empty());
@@ -227,7 +229,7 @@ mod tests {
     #[tokio::test]
     async fn refused_attempt_returns_to_queue_unconfirmed_never_retries() {
         let q = Queue::new(Arc::new(MemoryStore::new()));
-        let r = q.enqueue("h", "a", "x", PostClass::Manual, None).await.unwrap();
+        let r = q.enqueue("h", "a", "x", PostClass::Manual, None, None).await.unwrap();
 
         q.record_attempt(&r.id, "zernio", AttemptOutcome::Refused, None, Some("spacing".into()))
             .await

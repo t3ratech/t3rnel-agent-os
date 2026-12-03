@@ -1277,6 +1277,10 @@ pub struct KernelConfig {
     /// for inbound channel messages (§6.2 of the same spec).
     #[serde(default)]
     pub conversations: ConversationsConfig,
+    /// Social transport fabric configuration: accounts, routes, budgets.
+    /// Empty = fabric present but nothing configured.
+    #[serde(default)]
+    pub social: crate::social::SocialConfig,
     /// API authentication key. When set, all API endpoints (except /api/health)
     /// require a `Authorization: Bearer <key>` header.
     /// If empty, the API is unauthenticated (local development only).
@@ -1696,6 +1700,7 @@ impl Default for KernelConfig {
             channels: ChannelsConfig::default(),
             identity: IdentityConfig::default(),
             conversations: ConversationsConfig::default(),
+            social: crate::social::SocialConfig::default(),
             api_key: String::new(),
             mode: KernelMode::default(),
             language: "en".to_string(),

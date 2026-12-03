@@ -909,6 +909,81 @@ message PublishPermitResponse {
   bool permitted = 1;
 }
 
+
+// ---------------------------------------------------------------------------
+// Social — the transport fabric's host service.
+//
+// Plugins never touch a platform API: they ask the fabric to publish, read
+// or act on their configured accounts. The fabric owns providers, the budget
+// ledger (caps, spacing, quotas, circuit breakers) and the destination
+// queue. A plugin must `require` the `social` host service in its manifest.
+// ---------------------------------------------------------------------------
+
+message SocialPublishRequest {
+  PluginIdentity plugin = 1;
+  // Account id from [social.accounts], e.g. "x_t3ratech".
+  string account_id = 2;
+  // sha256 hex of the exact content bytes — ties the destination record to
+  // the caller's content store for audit/reconcile.
+  string content_hash = 3;
+  // PostClass: organic_material | promo | reply | manual.
+  string class = 4;
+  // PostContent as JSON: {text, media[], settings{}}.
+  string content_json = 5;
+  // Optional RFC3339 schedule time; empty = now.
+  string scheduled_for = 6;
+}
+message SocialPublishResponse {
+  // Destination record id; poll Social.Read PostStatus or Act Reconcile.
+  string destination_id = 1;
+  // queued | in_flight | published | failed | unconfirmed | waiting
+  string state = 2;
+  string platform_post_id = 3;
+  string platform_url = 4;
+  string error = 5;
+}
+
+message SocialReadRequest {
+  PluginIdentity plugin = 1;
+  string account_id = 2;
+  // account_status | post_status | queue_status
+  string kind = 3;
+  // Kind-specific parameters as JSON (e.g. {"post_id": "..."}).
+  string query_json = 4;
+}
+message SocialReadResponse {
+  string result_json = 1;
+}
+
+message SocialActRequest {
+  PluginIdentity plugin = 1;
+  string account_id = 2;
+  // check_progress | finalize | reconcile
+  string kind = 3;
+  string payload_json = 4;
+}
+message SocialActResponse {
+  string result_json = 1;
+}
+
+message SocialBudgetRequest {
+  PluginIdentity plugin = 1;
+  string account_id = 2;
+  // PostClass the caller intends to spend.
+  string class = 3;
+}
+message SocialBudgetResponse {
+  // account_daily_remaining, class_daily_remaining, paused
+  string result_json = 1;
+}
+
+service Social {
+  rpc Publish(SocialPublishRequest) returns (SocialPublishResponse);
+  rpc Read(SocialReadRequest) returns (SocialReadResponse);
+  rpc Act(SocialActRequest) returns (SocialActResponse);
+  rpc Budget(SocialBudgetRequest) returns (SocialBudgetResponse);
+}
+
 service Conversations {
   rpc Send(ConversationSendRequest) returns (ConversationSendResponse);
   rpc Stats(ConversationStatsRequest) returns (ConversationStatsResponse);

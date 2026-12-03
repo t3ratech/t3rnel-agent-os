@@ -19,6 +19,7 @@ t3rnel-skills = { path = "../t3rnel-skills" }
 t3rnel-hands = { path = "../t3rnel-hands" }
 t3rnel-extensions = { path = "../t3rnel-extensions" }
 t3rnel-migrate = { path = "../t3rnel-migrate" }
+t3rnel-social = { path = "../t3rnel-social" }
 t3rnel-prompts = { path = "../t3rnel-prompts" }
 dashmap = { workspace = true }
 tokio = { workspace = true }

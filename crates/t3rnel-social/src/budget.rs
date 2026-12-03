@@ -22,81 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::SocialError;
 use crate::types::{PostClass, SocialAccount};
 
-/// Global fabric limits, applied on top of per-account policy.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BudgetLimits {
-    /// Max publish attempts per provider per rolling hour.
-    #[serde(default = "default_provider_hourly")]
-    pub provider_hourly: u32,
-    /// Max publish attempts per account per rolling 24h, all classes.
-    #[serde(default = "default_account_daily")]
-    pub account_daily: u32,
-    /// Consecutive provider failures before the circuit opens.
-    #[serde(default = "default_circuit_threshold")]
-    pub circuit_threshold: u32,
-    /// How long an open circuit stays open before a half-open probe.
-    #[serde(default = "default_circuit_cooldown")]
-    pub circuit_cooldown_secs: u64,
-}
-
-fn default_provider_hourly() -> u32 {
-    60
-}
-fn default_account_daily() -> u32 {
-    25
-}
-fn default_circuit_threshold() -> u32 {
-    5
-}
-fn default_circuit_cooldown() -> u64 {
-    900
-}
-
-impl Default for BudgetLimits {
-    fn default() -> Self {
-        Self {
-            provider_hourly: default_provider_hourly(),
-            account_daily: default_account_daily(),
-            circuit_threshold: default_circuit_threshold(),
-            circuit_cooldown_secs: default_circuit_cooldown(),
-        }
-    }
-}
-
-/// Spacing/cap rules for one post class on one account.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub struct ClassRule {
-    /// Minimum gap between consecutive posts of this class.
-    #[serde(default)]
-    pub min_gap: Duration,
-    /// Max posts of this class in the rolling 24h window.
-    #[serde(default)]
-    pub daily_cap: Option<u32>,
-}
-
-/// The policy the ledger enforces for one account. Built from config
-/// ([`crate::config::AccountRules`]) plus platform defaults.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AccountPolicy {
-    /// Minimum gap between any two posts regardless of class.
-    #[serde(default)]
-    pub global_gap: Duration,
-    /// Per-class rules.
-    #[serde(default)]
-    pub classes: HashMap<PostClass, ClassRule>,
-}
-
-impl AccountPolicy {
-    pub fn set_class_spacing(&mut self, class: PostClass, gap: Duration, daily_cap: Option<u32>) {
-        self.classes.insert(
-            class,
-            ClassRule {
-                min_gap: gap,
-                daily_cap,
-            },
-        );
-    }
-}
+pub use t3rnel_types::social::{AccountPolicy, BudgetLimits, ClassRule};
 
 /// Why the ledger refused a call. Typed so callers can distinguish "wait"
 /// from "never" from "kill switch".
@@ -438,6 +364,7 @@ mod tests {
             provider: None,
             label: None,
             credential_ref: "TEST_KEY".into(),
+            credential_fields: std::collections::HashMap::new(),
             policy: None,
             disabled: false,
         }

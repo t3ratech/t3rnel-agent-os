@@ -62,6 +62,22 @@ pub async fn build_router(
         .with_private_hosts(kernel.config.plugin_private_hosts.clone()),
     ));
 
+    // Social transport fabric — built once from [social] config; the plugin
+    // host gets a handle after dispatch exists (below).
+    let social_fabric = match crate::social_fabric::build(
+        &kernel.config.social,
+        &kernel.config.home_dir,
+    ) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::error!(error = %e, "social fabric failed to build; social host service disabled");
+            None
+        }
+    };
+    if social_fabric.is_some() {
+        tracing::info!("social fabric: accounts configured");
+    }
+
     let state = Arc::new(AppState {
         kernel: kernel.clone(),
         started_at: Instant::now(),
@@ -85,6 +101,7 @@ pub async fn build_router(
         ide_command_notify: Arc::new(tokio::sync::Notify::new()),
         health_tracker,
         plugin_dispatch,
+        social_fabric: social_fabric.clone(),
     });
 
     // Start WS cron broadcaster — subscribes to kernel event bus and pushes
@@ -1159,6 +1176,11 @@ pub async fn build_router(
     if let Some(dispatch) = &state.plugin_dispatch {
         // Plugins that declared `conversations` send and count through this service.
         dispatch.attach_conversations(conv_state.service.clone());
+        // Plugins that declared `social` publish through the transport fabric.
+        if let Some(fabric) = &state.social_fabric {
+            let port: Arc<dyn t3rnel_runtime::plugin_grpc::SocialPort> = fabric.clone();
+            dispatch.attach_social(port);
+        }
         // Every installed plugin contributes a section to the morning briefing.
         for id in plugin_mgr.list() {
             let ungranted = plugin_mgr.ungranted_private_hosts(&id, &kernel.config.plugin_private_hosts);

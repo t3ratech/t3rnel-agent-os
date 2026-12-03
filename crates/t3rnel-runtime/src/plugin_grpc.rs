@@ -288,6 +288,29 @@ pub trait CommsEmitPort: Send + Sync {
     ) -> bool;
 }
 
+
+/// What `Social.*` needs from the transport fabric. The fabric lives in the
+/// API layer (`t3rnel-social` crate), attached after boot; until then every
+/// call answers UNAVAILABLE. All payloads are JSON so the runtime stays
+/// decoupled from the fabric's types — the port boundary is the proto
+/// contract, not Rust types.
+#[async_trait::async_trait]
+pub trait SocialPort: Send + Sync {
+    /// Publish content to a configured account. Request JSON:
+    /// `{account_id, content_hash, class, content, scheduled_for?}` where
+    /// `content` is the fabric's PostContent shape `{text, media, settings}`.
+    /// Returns the publish response JSON (destination_id, state, ids, error).
+    async fn publish(&self, request_json: &str) -> Result<String, String>;
+    /// Read platform state. Request JSON: `{account_id, kind, query}`.
+    async fn read(&self, request_json: &str) -> Result<String, String>;
+    /// Non-publish actions (reconcile, progress, finalize).
+    /// Request JSON: `{account_id, kind, payload}`.
+    async fn act(&self, request_json: &str) -> Result<String, String>;
+    /// Remaining budget for an account+class. Request JSON:
+    /// `{account_id, class}`. Returns the budget view JSON.
+    async fn budget(&self, request_json: &str) -> Result<String, String>;
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
@@ -314,6 +337,8 @@ struct DispatchInner {
     conversations: std::sync::OnceLock<Arc<dyn ConversationsPort>>,
     /// Set once by the API layer when the conversations-core pipeline exists.
     comms_emit: std::sync::OnceLock<Arc<dyn CommsEmitPort>>,
+    /// Set once by the API layer when the social fabric exists.
+    social: std::sync::OnceLock<Arc<dyn SocialPort>>,
 }
 
 impl PluginDispatch {
@@ -332,6 +357,7 @@ impl PluginDispatch {
                 agents: None,
                 conversations: std::sync::OnceLock::new(),
                 comms_emit: std::sync::OnceLock::new(),
+                social: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -346,6 +372,13 @@ impl PluginDispatch {
     /// core envelope pipeline (comms spec §9 `comms.notify.send`).
     pub fn attach_comms_emit(&self, port: Arc<dyn CommsEmitPort>) {
         let _ = self.inner.comms_emit.set(port);
+    }
+
+    /// Give plugins that `require` the `social` host service access to the
+    /// transport fabric (t3rnel-social). Callable once, after the dispatch
+    /// is shared.
+    pub fn attach_social(&self, port: Arc<dyn SocialPort>) {
+        let _ = self.inner.social.set(port);
     }
 
     /// Owner-granted private upstreams (`KernelConfig::plugin_private_hosts`).
@@ -796,7 +829,8 @@ impl PluginDispatch {
         use pb::{
             agents_server, approval_server, audit_server, auth_server, conversations_server,
             events_server, http_server, llm_server, memory_server, notify_server, routes_server,
-            schedule_server, sentinel_server, storage_server, tools_server, ui_server,
+            schedule_server, sentinel_server, social_server, storage_server, tools_server,
+            ui_server,
         };
         let svc = PluginHostGrpc {
             dispatch: self,
@@ -820,6 +854,7 @@ impl PluginDispatch {
             .add_service(audit_server::AuditServer::new(svc.clone()))
             .add_service(auth_server::AuthServer::new(svc.clone()))
             .add_service(conversations_server::ConversationsServer::new(svc.clone()))
+            .add_service(social_server::SocialServer::new(svc.clone()))
             .serve_with_incoming(incoming)
             .await
     }
@@ -872,7 +907,9 @@ use pb::*;
 use pb::{
     agents_server, approval_server, audit_server, auth_server, conversations_server, events_server,
     http_server, llm_server, memory_server, notify_server, routes_server, schedule_server,
-    sentinel_server, storage_server, tools_server, ui_server,
+    sentinel_server, social_server, storage_server, tools_server, ui_server,
+    SocialActRequest, SocialActResponse, SocialBudgetRequest, SocialBudgetResponse,
+    SocialPublishRequest, SocialPublishResponse, SocialReadRequest, SocialReadResponse,
 };
 
 macro_rules! ident {
@@ -2443,6 +2480,164 @@ impl crate::briefing::BriefingSource for DispatchBriefingSource {
             metrics: r.metrics.into_iter().collect(),
             detail: r.detail,
         })
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// social — gated to plugins that declared the `social` host service
+// ---------------------------------------------------------------------------
+//
+// The transport fabric owns providers, budgets and the destination queue.
+// A plugin may publish/read/act only on accounts it was configured for —
+// account resolution and every gate live fabric-side; this layer only
+// authenticates the caller, bounds the payload and audits the call.
+
+impl PluginHostGrpc {
+    #[allow(clippy::result_large_err)]
+    fn social_for(&self, rt: &PluginRuntime) -> Result<Arc<dyn SocialPort>, Status> {
+        if !rt.host_services.contains("social") {
+            return Err(Status::permission_denied(
+                "this plugin's signed manifest does not require the social service",
+            ));
+        }
+        self.dispatch
+            .inner
+            .social
+            .get()
+            .cloned()
+            .ok_or_else(|| Status::unavailable("the social fabric is not running"))
+    }
+}
+
+/// Bound on the JSON payloads a plugin may hand the fabric. Content text is
+/// capped by the fabric's own rules; this stops a plugin shipping megabytes
+/// through the gRPC boundary.
+const MAX_SOCIAL_JSON: usize = 256 * 1024;
+
+#[tonic::async_trait]
+impl social_server::Social for PluginHostGrpc {
+    async fn publish(
+        &self,
+        request: Request<SocialPublishRequest>,
+    ) -> Result<Response<SocialPublishResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.social_for(&rt)?;
+        if req.account_id.is_empty() || req.content_hash.is_empty() || req.content_json.is_empty() {
+            return Err(Status::invalid_argument(
+                "account_id, content_hash and content_json are required",
+            ));
+        }
+        if req.content_json.len() > MAX_SOCIAL_JSON {
+            return Err(Status::invalid_argument("content_json too large"));
+        }
+        let body = serde_json::json!({
+            "account_id": req.account_id,
+            "content_hash": req.content_hash,
+            "class": req.class,
+            "content": serde_json::from_str::<serde_json::Value>(&req.content_json)
+                .map_err(|e| Status::invalid_argument(format!("content_json is not valid JSON: {e}")))?,
+            "scheduled_for": req.scheduled_for,
+        });
+        let result = port
+            .publish(&body.to_string())
+            .await
+            .map_err(|e| Status::unavailable(format!("social publish failed: {e}")))?;
+        let v: serde_json::Value = serde_json::from_str(&result)
+            .map_err(|e| Status::internal(format!("fabric returned invalid JSON: {e}")))?;
+        let _ = crate::plugin_services::AuditService::new(&rt.host.storage).record(
+            "social",
+            "publish",
+            &format!(
+                "account={} class={} ok={}",
+                req.account_id, req.class, v.get("error").is_none()
+            ),
+        );
+        Ok(Response::new(SocialPublishResponse {
+            destination_id: v.get("destination_id").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+            state: v.get("state").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+            platform_post_id: v.get("platform_post_id").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+            platform_url: v.get("platform_url").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+            error: v.get("error").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+        }))
+    }
+
+    async fn read(
+        &self,
+        request: Request<SocialReadRequest>,
+    ) -> Result<Response<SocialReadResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.social_for(&rt)?;
+        if req.account_id.is_empty() || req.kind.is_empty() {
+            return Err(Status::invalid_argument("account_id and kind are required"));
+        }
+        if req.query_json.len() > MAX_SOCIAL_JSON {
+            return Err(Status::invalid_argument("query_json too large"));
+        }
+        let body = serde_json::json!({
+            "account_id": req.account_id,
+            "kind": req.kind,
+            "query": serde_json::from_str::<serde_json::Value>(&req.query_json)
+                .unwrap_or(serde_json::Value::Null),
+        });
+        let result = port
+            .read(&body.to_string())
+            .await
+            .map_err(|e| Status::unavailable(format!("social read failed: {e}")))?;
+        Ok(Response::new(SocialReadResponse { result_json: result }))
+    }
+
+    async fn act(
+        &self,
+        request: Request<SocialActRequest>,
+    ) -> Result<Response<SocialActResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.social_for(&rt)?;
+        if req.account_id.is_empty() || req.kind.is_empty() {
+            return Err(Status::invalid_argument("account_id and kind are required"));
+        }
+        if req.payload_json.len() > MAX_SOCIAL_JSON {
+            return Err(Status::invalid_argument("payload_json too large"));
+        }
+        let body = serde_json::json!({
+            "account_id": req.account_id,
+            "kind": req.kind,
+            "payload": serde_json::from_str::<serde_json::Value>(&req.payload_json)
+                .unwrap_or(serde_json::Value::Null),
+        });
+        let result = port
+            .act(&body.to_string())
+            .await
+            .map_err(|e| Status::unavailable(format!("social act failed: {e}")))?;
+        Ok(Response::new(SocialActResponse { result_json: result }))
+    }
+
+    async fn budget(
+        &self,
+        request: Request<SocialBudgetRequest>,
+    ) -> Result<Response<SocialBudgetResponse>, Status> {
+        let md = request.metadata().clone();
+        let req = request.into_inner();
+        let rt = self.runtime_for(&md, ident!(&req)).await?;
+        let port = self.social_for(&rt)?;
+        if req.account_id.is_empty() || req.class.is_empty() {
+            return Err(Status::invalid_argument("account_id and class are required"));
+        }
+        let body = serde_json::json!({
+            "account_id": req.account_id,
+            "class": req.class,
+        });
+        let result = port
+            .budget(&body.to_string())
+            .await
+            .map_err(|e| Status::unavailable(format!("social budget failed: {e}")))?;
+        Ok(Response::new(SocialBudgetResponse { result_json: result }))
     }
 }
 
