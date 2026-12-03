@@ -24,7 +24,7 @@ use t3rnel_social::provider::{Credential, PostContent};
 use t3rnel_social::publish::{CredentialResolver, MapCredentials, PublishRequest, Publisher};
 use t3rnel_social::queue::Queue;
 use t3rnel_social::registry::Registry;
-use t3rnel_social::types::{ActKind, DestinationRecord, ReadKind};
+use t3rnel_social::types::{ActKind, DestinationRecord, DestinationState, ReadKind};
 use t3rnel_types::social::{PostClass, SocialAccount, SocialConfig};
 
 /// The running fabric. One per kernel; `None` from [`build`] means no
@@ -142,6 +142,16 @@ impl SocialFabric {
                     continue;
                 }
             };
+            // Reconcile unconfirmed destinations: ask the provider whether
+            // the platform actually holds the post. Only a clean read-back
+            // upgrades the record to Published — anything else stays
+            // Unconfirmed (never auto-failed, never auto-retried).
+            if let Ok(unconfirmed) = self.queue.unconfirmed().await {
+                for record in unconfirmed {
+                    self.reconcile_one(&record).await;
+                }
+            }
+
             for record in records {
                 let Some(content_json) = record.content_json.clone() else {
                     continue;
@@ -163,6 +173,53 @@ impl SocialFabric {
                 if let Err(e) = self.publisher.deliver(&record.id, &request).await {
                     tracing::warn!(destination = %record.id, error = %e, "scheduled social publish failed");
                 }
+            }
+        }
+    }
+
+    /// One reconcile pass on an unconfirmed record. Providers that do not
+    /// implement Reconcile return an error which we log and skip — the
+    /// record stays unconfirmed for a human or strategy decision.
+    async fn reconcile_one(&self, record: &DestinationRecord) {
+        let Some(account) = self.accounts.get(&record.account_id).cloned() else {
+            return;
+        };
+        let Some(post_id) = record.platform_post_id.clone() else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "post_id": post_id,
+            "destination_id": record.id,
+        });
+        let result = match self.publisher.act(&account, ActKind::Reconcile, payload).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::debug!(destination = %record.id, error = %e, "social reconcile skipped");
+                return;
+            }
+        };
+        let found = result.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
+        let live = result.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
+        if found && live {
+            let id = record.id.clone();
+            let url = result
+                .get("url")
+                .or_else(|| result.get("platform_url"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if let Err(e) = self
+                .queue
+                .update(&id, |r| {
+                    r.state = DestinationState::Published;
+                    if let Some(u) = url {
+                        r.platform_url = Some(u);
+                    }
+                })
+                .await
+            {
+                tracing::warn!(destination = %id, error = %e, "social reconcile: failed to mark published");
+            } else {
+                tracing::info!(destination = %id, "unconfirmed destination confirmed published");
             }
         }
     }

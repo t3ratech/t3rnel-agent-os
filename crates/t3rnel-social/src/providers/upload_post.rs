@@ -5,8 +5,9 @@
 //!
 //! Auth header is `Apikey <UPLOAD_POST_API_KEY>` (not Bearer).
 //! Three endpoints by media shape: `/upload_text` (text), `/upload_photos`
-//! (images), `/upload` (video). All take `user` (the account's platform
-//! username) + `platform[]` + title/description; `async_upload=true` makes
+//! (images), `/upload` (video). All take `user` (the Upload-Post *profile*
+//! name — e.g. "T3rnel", NOT the social handle; the API 400s on handles)
+//! + `platform[]` + title/description; `async_upload=true` makes
 //! every post return a request id polled via the upload-status endpoint.
 //!
 //! `user` comes from `credential.fields["user"]`, falling back to
@@ -94,7 +95,7 @@ impl UploadPostProvider {
         Ok(body)
     }
 
-    /// Resolve `user` — the platform-side username upload-post posts as.
+    /// Resolve `user` — the Upload-Post profile name the post goes out as.
     fn user(credential: &Credential, account: &SocialAccount) -> SocialResult<String> {
         credential
             .field("user")
@@ -102,7 +103,7 @@ impl UploadPostProvider {
             .or_else(|| account.label.clone())
             .ok_or_else(|| {
                 SocialError::InvalidConfig(format!(
-                    "upload-post needs credential field 'user' or account label for {}",
+                    "upload-post needs credential field 'user' (the Upload-Post profile name) for {}",
                     account.id
                 ))
             })
