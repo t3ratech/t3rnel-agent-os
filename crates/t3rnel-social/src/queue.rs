@@ -187,12 +187,20 @@ impl Queue {
                 AttemptOutcome::Refused | AttemptOutcome::Failed => {
                     // Failed stays retryable by the scheduler's decision;
                     // refused goes back to Queued so a later slot can retry
-                    // once spacing/quota clears.
-                    r.state = if outcome == AttemptOutcome::Refused {
-                        DestinationState::Queued
+                    // once spacing/quota clears. A refused row with no
+                    // future schedule would be "due" on the very next tick
+                    // and retry every 60s forever, so push its schedule
+                    // out instead — the ledger re-check is cheap but the
+                    // attempt chain is not.
+                    if outcome == AttemptOutcome::Refused {
+                        r.state = DestinationState::Queued;
+                        let retry_at = Utc::now() + chrono::Duration::minutes(5);
+                        if r.scheduled_for.is_none_or(|t| t <= retry_at) {
+                            r.scheduled_for = Some(retry_at);
+                        }
                     } else {
-                        DestinationState::Failed
-                    };
+                        r.state = DestinationState::Failed;
+                    }
                 }
                 AttemptOutcome::Accepted => r.state = DestinationState::InFlight,
             }

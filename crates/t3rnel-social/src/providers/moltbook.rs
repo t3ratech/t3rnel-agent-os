@@ -704,9 +704,9 @@ impl SocialProvider for MoltbookProvider {
         Err(SocialError::InvalidMedia(format!(
             "moltbook posts are text-only; cannot attach {}",
             match &media.source {
-                crate::provider::MediaSource::Url(u) => u.clone(),
-                crate::provider::MediaSource::Bytes(_) => "inline bytes".into(),
-                crate::provider::MediaSource::Path(p) => p.clone(),
+                crate::provider::MediaSource::Url { url: u } => u.clone(),
+                crate::provider::MediaSource::Bytes { .. } => "inline bytes".into(),
+                crate::provider::MediaSource::Path { path: p } => p.clone(),
             }
         )))
     }

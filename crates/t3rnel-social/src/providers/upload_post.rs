@@ -127,14 +127,14 @@ impl UploadPostProvider {
     /// Fetch bytes for a media item: URL (net_guard first), bytes, or path.
     async fn media_bytes(&self, item: &MediaItem) -> SocialResult<(Vec<u8>, String)> {
         match &item.source {
-            MediaSource::Bytes(b64) => {
+            MediaSource::Bytes { data: b64 } => {
                 use base64::Engine;
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64)
                     .map_err(|e| SocialError::InvalidMedia(format!("bad base64 media: {e}")))?;
                 Ok((bytes, "media.bin".into()))
             }
-            MediaSource::Path(path) => {
+            MediaSource::Path { path } => {
                 let bytes = tokio::fs::read(path)
                     .await
                     .map_err(|e| SocialError::InvalidMedia(format!("cannot read {path}: {e}")))?;
@@ -144,7 +144,7 @@ impl UploadPostProvider {
                     .unwrap_or_else(|| "media".into());
                 Ok((bytes, name))
             }
-            MediaSource::Url(raw) => {
+            MediaSource::Url { url: raw } => {
                 let url = net_guard::guard_url(raw)?;
                 let response = self.client.get(url.clone()).send().await?;
                 if !response.status().is_success() {

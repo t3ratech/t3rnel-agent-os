@@ -82,12 +82,13 @@ pub struct MediaItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaSource {
-    Url(String),
+    /// Public https URL; net_guard-checked before use.
+    Url { url: String },
     /// Base64-encoded bytes; used when the media never leaves the host.
-    Bytes(String),
+    Bytes { data: String },
     /// Host-local path; the provider reads it (net_guard does not apply —
     /// the path came from trusted config, not a URL).
-    Path(String),
+    Path { path: String },
 }
 
 /// What a publish produced.

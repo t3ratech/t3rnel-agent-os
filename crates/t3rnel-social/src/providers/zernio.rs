@@ -45,7 +45,7 @@ pub const PLATFORMS: &[&str] = &[
 /// Platforms that cannot publish text alone.
 const MEDIA_REQUIRED: &[&str] = &["instagram", "pinterest", "tiktok"];
 /// Platforms needing a title of their own.
-const NEEDS_TITLE: &[&str] = &["youtube"];
+const NEEDS_TITLE: &[&str] = &["youtube", "reddit"];
 /// Platforms needing a destination community.
 const NEEDS_SUBREDDIT: &[&str] = &["reddit"];
 
@@ -143,7 +143,7 @@ impl ZernioProvider {
     /// Upload local/bytes media to Zernio, returning the hosted URL.
     async fn upload_media(&self, credential: &Credential, item: &MediaItem) -> SocialResult<String> {
         let (bytes, filename, mime) = match &item.source {
-            MediaSource::Bytes(b64) => {
+            MediaSource::Bytes { data: b64 } => {
                 use base64::Engine;
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64)
@@ -154,7 +154,7 @@ impl ZernioProvider {
                     item.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
                 )
             }
-            MediaSource::Path(path) => {
+            MediaSource::Path { path } => {
                 let bytes = tokio::fs::read(path).await.map_err(|e| {
                     SocialError::InvalidMedia(format!("cannot read {path}: {e}"))
                 })?;
@@ -168,7 +168,7 @@ impl ZernioProvider {
                     .unwrap_or_else(|| "application/octet-stream".into());
                 (bytes, name, mime)
             }
-            MediaSource::Url(_) => {
+            MediaSource::Url { .. } => {
                 return Err(SocialError::InvalidMedia(
                     "url media does not need upload".into(),
                 ))
@@ -218,7 +218,7 @@ impl ZernioProvider {
             })
             .unwrap_or("image");
         let url = match &item.source {
-            MediaSource::Url(raw) => {
+            MediaSource::Url { url: raw } => {
                 // net_guard before the URL is handed to Zernio: it will fetch
                 // this, so it must be publicly routable.
                 net_guard::guard_url(raw)?;

@@ -138,6 +138,13 @@ impl Publisher {
             return Ok(record);
         }
 
+        // Shield the record from the scheduler while we deliver inline:
+        // a still-Queued row with no future schedule is "due" the moment
+        // it exists, so a scheduler tick racing this call would deliver a
+        // second copy of the same post.
+        self.queue
+            .update(&record.id, |r| r.state = DestinationState::InFlight)
+            .await?;
         self.deliver(&record.id, &request).await
     }
 
@@ -149,12 +156,14 @@ impl Publisher {
     ) -> SocialResult<DestinationRecord> {
         let candidates = self.registry.candidates(&request.account, &self.routes);
         if candidates.is_empty() {
+            // No route at all is terminal, not a spacing refusal — Failed
+            // keeps the scheduler from retrying a post that can never go.
             return self
                 .queue
                 .record_attempt(
                     destination_id,
                     "none",
-                    AttemptOutcome::Refused,
+                    AttemptOutcome::Failed,
                     None,
                     Some(format!(
                         "no provider serves platform {}",
