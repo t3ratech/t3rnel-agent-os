@@ -378,8 +378,6 @@ mod tests {
     use t3rnel_types::social::BudgetLimits;
 
     fn config() -> SocialConfig {
-        let mut accounts = HashMap::new();
-        let _ = &mut accounts;
         SocialConfig {
             accounts: vec![SocialAccount {
                 id: "x_test".into(),
@@ -402,7 +400,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("social-fabric-{}", uuid::Uuid::new_v4()));
         let fabric = build(&config(), &dir).unwrap().expect("fabric");
         let port: Arc<dyn SocialPort> = fabric.clone();
-        let err = port
+        // Deliver records provider failures on the destination record rather
+        // than erroring the RPC — the response carries the reason.
+        let resp = port
             .publish(
                 &json!({
                     "account_id": "x_test",
@@ -413,8 +413,9 @@ mod tests {
                 .to_string(),
             )
             .await
-            .unwrap_err();
-        assert!(err.contains("DEFINITELY_UNSET_SOCIAL_TEST_KEY"), "{err}");
+            .expect("publish rpc");
+        assert!(resp.contains("DEFINITELY_UNSET_SOCIAL_TEST_KEY"), "{resp}");
+        assert!(resp.contains("FAILED"), "{resp}");
     }
 
     #[tokio::test]

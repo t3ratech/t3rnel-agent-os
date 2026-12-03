@@ -113,6 +113,7 @@ async fn start_test_server() -> TestServer {
             t3rnel_runtime::drivers::health_tracker::InMemoryHealthTracker::new(100),
         ),
         plugin_dispatch: None,
+        social_fabric: None,
     });
 
     let app = Router::new()

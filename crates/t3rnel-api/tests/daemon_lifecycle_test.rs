@@ -131,6 +131,7 @@ async fn test_full_daemon_lifecycle() {
             t3rnel_runtime::drivers::health_tracker::InMemoryHealthTracker::new(100),
         ),
         plugin_dispatch: None,
+        social_fabric: None,
     });
 
     let app = Router::new()
@@ -271,6 +272,7 @@ async fn test_server_immediate_responsiveness() {
             t3rnel_runtime::drivers::health_tracker::InMemoryHealthTracker::new(100),
         ),
         plugin_dispatch: None,
+        social_fabric: None,
     });
 
     let app = Router::new()
