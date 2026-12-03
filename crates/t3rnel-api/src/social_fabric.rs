@@ -267,7 +267,23 @@ post {post_id} on {platform} as {account_id}")
         let Some(account) = self.accounts.get(&record.account_id).cloned() else {
             return;
         };
-        let Some(post_id) = record.platform_post_id.clone() else {
+        // platform_post_id is only set on Published; an Unconfirmed record
+        // still carries the provider's handle in the accepted attempt's
+        // pending_data — recover it or reconcile can never run.
+        let post_id = record.platform_post_id.clone().or_else(|| {
+            record
+                .attempt_chain
+                .iter()
+                .rev()
+                .find_map(|a| {
+                    a.pending_data
+                        .as_ref()
+                        .and_then(|p| p.get("post_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string)
+                })
+        });
+        let Some(post_id) = post_id else {
             return;
         };
         let payload = serde_json::json!({
