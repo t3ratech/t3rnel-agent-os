@@ -416,6 +416,21 @@ impl Publisher {
         provider.read(account, &credential, kind, query).await
     }
 
+    /// Read through a specific provider — reconcile knows which provider
+    /// accepted the pending attempt and must ask that one, not whichever
+    /// route candidate happens to sort first.
+    pub async fn read_via(
+        &self,
+        provider_id: &str,
+        account: &SocialAccount,
+        kind: ReadKind,
+        query: Value,
+    ) -> SocialResult<Value> {
+        let provider = self.registry.get(provider_id)?;
+        let credential = self.credentials.resolve(account).await?;
+        provider.read(account, &credential, kind, query).await
+    }
+
     /// Act through the fabric (reconcile, unschedule, …).
     pub async fn act(
         &self,

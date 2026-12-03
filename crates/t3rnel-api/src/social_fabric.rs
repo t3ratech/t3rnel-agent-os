@@ -286,30 +286,47 @@ post {post_id} on {platform} as {account_id}")
         let Some(post_id) = post_id else {
             return;
         };
-        let payload = serde_json::json!({
-            "post_id": post_id,
-            "destination_id": record.id,
-        });
-        let result = match self.publisher.act(&account, ActKind::Reconcile, payload).await {
+        // The provider that accepted the pending attempt owns the truth —
+        // read it back through that provider's PostStatus, not whatever
+        // route candidate sorts first.
+        let provider_id = record
+            .attempt_chain
+            .iter()
+            .rev()
+            .find(|a| matches!(a.outcome, t3rnel_social::AttemptOutcome::Accepted))
+            .map(|a| a.provider.clone())
+            .or_else(|| record.provider.clone());
+        let Some(provider_id) = provider_id else {
+            return;
+        };
+        let result = match self
+            .publisher
+            .read_via(
+                &provider_id,
+                &account,
+                ReadKind::PostStatus,
+                serde_json::json!({"post_id": post_id}),
+            )
+            .await
+        {
             Ok(v) => v,
             Err(e) => {
                 tracing::debug!(destination = %record.id, error = %e, "social reconcile skipped");
                 return;
             }
         };
-        let found = result.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
-        let live = result.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
-        if found && live {
+        let published = result.get("state").and_then(|v| v.as_str()) == Some("published");
+        if published {
             let id = record.id.clone();
             let url = result
-                .get("url")
-                .or_else(|| result.get("platform_url"))
+                .get("platform_url")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             if let Err(e) = self
                 .queue
                 .update(&id, |r| {
                     r.state = DestinationState::Published;
+                    r.platform_post_id = Some(post_id.clone());
                     if let Some(u) = url {
                         r.platform_url = Some(u);
                     }
@@ -319,6 +336,7 @@ post {post_id} on {platform} as {account_id}")
                 tracing::warn!(destination = %id, error = %e, "social reconcile: failed to mark published");
             } else {
                 tracing::info!(destination = %id, "unconfirmed destination confirmed published");
+                self.emit_outcome(&self.queue.get(&id).await.ok().flatten().unwrap_or_else(|| record.clone()));
             }
         }
     }
