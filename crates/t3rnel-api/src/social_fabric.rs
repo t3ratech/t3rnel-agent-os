@@ -185,7 +185,20 @@ post {post_id} on {platform} as {account_id}")
         env.body = body;
         env.trust = Trust::CoreAuthored;
         env.data_class = DataClass::Public;
-        env.thread_key = Some(format!("social:{platform}:{}", record.id));
+        // Replies stack under their parent exactly like #moltbook: a publish
+        // carrying settings.reply_to=<parent destination id> inherits the
+        // parent's thread_key, so every reply lands threaded on the post.
+        let reply_to = record
+            .content_json
+            .as_ref()
+            .and_then(|c| c.get("settings"))
+            .and_then(|s| s.get("reply_to"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        env.thread_key = Some(match reply_to {
+            Some(parent) => format!("social:{platform}:{parent}"),
+            None => format!("social:{platform}:{}", record.id),
+        });
         if !url.is_empty() {
             env.links.push(Link {
                 label: "view post".into(),
