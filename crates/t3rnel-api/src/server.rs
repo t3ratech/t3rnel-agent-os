@@ -102,6 +102,7 @@ pub async fn build_router(
         health_tracker,
         plugin_dispatch,
         social_fabric: social_fabric.clone(),
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     // Start WS cron broadcaster — subscribes to kernel event bus and pushes
@@ -1418,6 +1419,26 @@ pub async fn build_router(
                 });
             }
         }
+        // Publish the envelope pipeline for lifecycle emits (boot/shutdown/
+        // channel reload -> core.* -> #t3rnel) and announce this boot.
+        let _ = state
+            .conversations_emit
+            .set(core_state.service.clone());
+        {
+            let svc = core_state.service.clone();
+            let version = env!("CARGO_PKG_VERSION").to_string();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                crate::conversations_core::emit_lifecycle(
+                    &svc,
+                    "core.boot",
+                    "t3rnel daemon started",
+                    &format!("v{version} — api + gRPC + channel bridges up"),
+                    t3rnel_conversations::Severity::Info,
+                )
+                .await;
+            });
+        }
         let core_router = crate::conversations_core::router(core_state)
             .layer(axum::middleware::from_fn_with_state(
                 auth_state.clone(),
@@ -1711,6 +1732,19 @@ pub async fn run_daemon(
         },
     );
     shutdown.initiate();
+
+    // Announce the shutdown on the core channel. The outbox is durable, so
+    // the envelope delivers on the next boot even if Slack is already gone.
+    if let Some(svc) = state.conversations_emit.get() {
+        crate::conversations_core::emit_lifecycle(
+            svc,
+            "core.shutdown",
+            "t3rnel daemon stopping",
+            "graceful shutdown in progress",
+            t3rnel_conversations::Severity::Info,
+        )
+        .await;
+    }
 
     run_shutdown_phase(
         &shutdown,

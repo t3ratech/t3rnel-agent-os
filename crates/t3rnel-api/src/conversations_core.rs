@@ -36,6 +36,25 @@ pub struct ConversationsCoreState {
     pub kernel: Arc<T3rnelKernel>,
 }
 
+/// Emit a daemon-lifecycle envelope (`core.*`) into the pipeline. Used for
+/// boot/shutdown/reload events that land in the `#t3rnel` core channel.
+/// Best-effort: delivery failures stay in the durable outbox.
+pub async fn emit_lifecycle(
+    service: &Arc<ConversationsService>,
+    kind: &str,
+    title: &str,
+    body: &str,
+    severity: Severity,
+) {
+    let mut env = Envelope::new(Source::Core, kind.to_string());
+    env.title = title.chars().take(120).collect();
+    env.body = body.to_string();
+    env.severity = severity;
+    env.trust = Trust::CoreAuthored;
+    env.data_class = DataClass::Personal;
+    let _ = service.emit(env).await;
+}
+
 /// [`ChannelSender`] over the kernel's channel bridge: `deliver` maps
 /// `platform:target` onto `send_channel_message`. `#name` targets on Slack
 /// are resolved to remote ids through the directory + a name cache (§5.3).

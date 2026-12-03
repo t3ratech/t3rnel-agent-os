@@ -64,6 +64,10 @@ pub struct AppState {
     /// Social transport fabric (t3rnel-social): providers, budget ledger,
     /// destination queue. `None` when `[social]` declares no accounts.
     pub social_fabric: Option<Arc<crate::social_fabric::SocialFabric>>,
+    /// Conversations-core envelope pipeline, set once during boot. Lifecycle
+    /// events (boot/shutdown/channel reload) emit `core.*` envelopes through
+    /// it; `None` only in tests that do not build the core stack.
+    pub conversations_emit: std::sync::OnceLock<Arc<t3rnel_conversations::ConversationsService>>,
 }
 
 /// State of an IDE command session.
@@ -4300,7 +4304,25 @@ async fn send_channel_test_message(channel_name: &str, target_id: &str) -> Resul
 
 /// POST /api/channels/reload — Manually trigger a channel hot-reload from disk config.
 pub async fn reload_channels(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    match crate::channel_bridge::reload_channels_from_disk(&state).await {
+    let result = crate::channel_bridge::reload_channels_from_disk(&state).await;
+    // Announce the reload on the core channel (#t3rnel) — operators watch
+    // this feed for config changes.
+    if let Some(svc) = state.conversations_emit.get() {
+        let (title, body, sev) = match &result {
+            Ok(started) => (
+                "channel config reloaded".to_string(),
+                format!("started: {}", started.join(", ")),
+                t3rnel_conversations::Severity::Info,
+            ),
+            Err(e) => (
+                "channel reload failed".to_string(),
+                e.clone(),
+                t3rnel_conversations::Severity::Warn,
+            ),
+        };
+        crate::conversations_core::emit_lifecycle(svc, "core.reload", &title, &body, sev).await;
+    }
+    match result {
         Ok(started) => (
             StatusCode::OK,
             Json(serde_json::json!({
