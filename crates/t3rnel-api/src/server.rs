@@ -258,6 +258,14 @@ pub async fn build_router(
         )
         .route("/api/traces", axum::routing::get(routes::list_traces))
         .route("/api/status", axum::routing::get(routes::status))
+        .route(
+            "/api/social/publish",
+            axum::routing::post(crate::social_fabric::publish_route),
+        )
+        .route(
+            "/api/social/records",
+            axum::routing::get(crate::social_fabric::records_route),
+        )
         .route("/api/version", axum::routing::get(routes::version))
         .route(
             "/api/agents",
@@ -1363,6 +1371,11 @@ pub async fn build_router(
                     core_state.kernel.clone(),
                 ),
             ));
+        }
+        // Social fabric announces publish outcomes as social.<platform>.*
+        // envelopes through the same pipeline.
+        if let Some(fabric) = &state.social_fabric {
+            fabric.attach_comms(core_state.service.clone());
         }
         // Periodic outbox flush + digest drain on a 30s tick.
         let flush_service = core_state.service.clone();

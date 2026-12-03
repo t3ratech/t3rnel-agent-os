@@ -16,6 +16,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use t3rnel_conversations::{ConversationsService, DataClass, Envelope, Link, Severity, Source, Trust};
 use t3rnel_runtime::plugin_grpc::SocialPort;
 use t3rnel_social::budget::Ledger;
 use t3rnel_social::error::{SocialError, SocialResult};
@@ -35,6 +38,10 @@ pub struct SocialFabric {
     ledger: Arc<tokio::sync::RwLock<Ledger>>,
     accounts: HashMap<String, SocialAccount>,
     _store: Arc<FileStore>,
+    /// Conversations pipeline for post-outcome envelopes (comms spec §4).
+    /// Attached after the conversations core boots; until then outcomes are
+    /// recorded but not announced.
+    comms: std::sync::OnceLock<Arc<ConversationsService>>,
 }
 
 /// `credential_ref` names an environment variable holding the secret.
@@ -102,6 +109,7 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
         ledger,
         accounts,
         _store: store,
+        comms: std::sync::OnceLock::new(),
     });
 
     // Durable scheduler: records carry their content (content_json) and
@@ -117,6 +125,78 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
 }
 
 impl SocialFabric {
+    /// Give the fabric a path into the conversations envelope pipeline so
+    /// every publish outcome is announced on the routed channels. Called
+    /// once by the API layer after the conversations core exists.
+    pub fn attach_comms(&self, service: Arc<ConversationsService>) {
+        let _ = self.comms.set(service);
+    }
+
+    /// Emit a `social.<platform>.<event>` envelope for a terminal record
+    /// state. Routed per-platform to the matching Slack channel; the
+    /// `social.*` WhatsApp digest picks these up too.
+    fn emit_outcome(&self, record: &DestinationRecord) {
+        let event = match record.state {
+            DestinationState::Published => "post",
+            DestinationState::Failed => "post_failed",
+            DestinationState::Unconfirmed => "post_unconfirmed",
+            _ => return,
+        };
+        let Some(service) = self.comms.get().cloned() else {
+            return;
+        };
+        let platform = record.platform.clone();
+        let account_id = record.account_id.clone();
+        let state = format!("{:?}", record.state).to_lowercase();
+        let post_id = record.platform_post_id.clone().unwrap_or_default();
+        let url = record.platform_url.clone().unwrap_or_default();
+        let error = record.last_error.clone().unwrap_or_default();
+        let content_preview = record
+            .content_json
+            .as_ref()
+            .and_then(|c| c.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        let title = if error.is_empty() {
+            format!("{platform} post {state}: {account_id}")
+        } else {
+            format!("{platform} post {state}: {account_id} — {error}")
+        };
+        let body = if content_preview.is_empty() {
+            format!("post {post_id} on {platform} as {account_id}")
+        } else {
+            format!("{content_preview}
+
+post {post_id} on {platform} as {account_id}")
+        };
+        let mut env = Envelope::new(
+            Source::Core,
+            format!("social.{platform}.{event}"),
+        );
+        env.severity = match record.state {
+            DestinationState::Published => Severity::Info,
+            DestinationState::Unconfirmed => Severity::Warn,
+            _ => Severity::Warn,
+        };
+        env.title = title.chars().take(120).collect();
+        env.body = body;
+        env.trust = Trust::CoreAuthored;
+        env.data_class = DataClass::Public;
+        env.thread_key = Some(format!("social:{platform}:{}", record.id));
+        if !url.is_empty() {
+            env.links.push(Link {
+                label: "view post".into(),
+                url,
+            });
+        }
+        tokio::spawn(async move {
+            let _ = service.emit(env).await;
+        });
+    }
+
     fn account(&self, id: &str) -> Result<SocialAccount, String> {
         self.accounts
             .get(id)
@@ -170,8 +250,11 @@ impl SocialFabric {
                     class: record.class,
                     scheduled_for: record.scheduled_for,
                 };
-                if let Err(e) = self.publisher.deliver(&record.id, &request).await {
-                    tracing::warn!(destination = %record.id, error = %e, "scheduled social publish failed");
+                match self.publisher.deliver(&record.id, &request).await {
+                    Ok(done) => self.emit_outcome(&done),
+                    Err(e) => {
+                        tracing::warn!(destination = %record.id, error = %e, "scheduled social publish failed");
+                    }
                 }
             }
         }
@@ -294,6 +377,7 @@ impl SocialPort for SocialFabric {
             .publish(request)
             .await
             .map_err(|e| e.to_string())?;
+        self.emit_outcome(&record);
         Ok(publish_response(&record).to_string())
     }
 
@@ -363,6 +447,87 @@ impl SocialPort for SocialFabric {
             "paused": view.paused,
         })
         .to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ops REST surface — same fabric the `social` host service fronts, for the
+// dashboard/CLI. Auth is the router's session middleware like every /api route.
+// ---------------------------------------------------------------------------
+
+/// POST /api/social/publish — `{account_id, class?, text, media?, settings?,
+/// scheduled_for?}`. Returns the destination record summary.
+pub async fn publish_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::Json(req): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    let account_id = req
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let text = req
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if account_id.is_empty() || text.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": "account_id and text are required"})),
+        )
+            .into_response();
+    }
+    let body = serde_json::json!({
+        "account_id": account_id,
+        "content_hash": format!("rest-{}", uuid::Uuid::new_v4()),
+        "class": req.get("class").and_then(|v| v.as_str()).unwrap_or("manual"),
+        "content": {
+            "text": text,
+            "media": req.get("media").cloned().unwrap_or(serde_json::json!([])),
+            "settings": req.get("settings").cloned().unwrap_or(serde_json::json!({})),
+        },
+        "scheduled_for": req.get("scheduled_for").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    match SocialPort::publish(fabric.as_ref(), &body.to_string()).await {
+        Ok(result) => {
+            let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
+            (axum::http::StatusCode::OK, axum::Json(v)).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/social/records — open destination records (queued, waiting,
+/// in-flight, unconfirmed) for the ops surface.
+pub async fn records_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    match fabric.open_records().await {
+        Ok(records) => axum::Json(serde_json::json!({"records": records})).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
     }
 }
 
