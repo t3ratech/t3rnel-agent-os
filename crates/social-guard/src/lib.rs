@@ -64,6 +64,25 @@ fn url_host(w: &str) -> String {
         .to_lowercase()
 }
 
+/// `text` without the hashtags that trail its last sentence on the same line
+/// ("...fits your work? #Python #AI"): tags close a post, they are not prose.
+fn strip_trailing_hashtags(text: &str) -> String {
+    let mut t = text.trim_end().to_string();
+    loop {
+        let Some(i) = t.rfind(char::is_whitespace) else { break };
+        let word = &t[i..].trim_start();
+        let is_tag = word.starts_with('#')
+            && word.len() > 1
+            && word[1..].chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !is_tag {
+            break;
+        }
+        t.truncate(i);
+        t = t.trim_end().to_string();
+    }
+    t
+}
+
 /// A line made only of hashtags — a closing tag line is not prose.
 fn is_hashtag_line(line: &str) -> bool {
     let mut any = false;
@@ -314,7 +333,7 @@ pub fn check_copy(post: &CopyCheck) -> Vec<String> {
     {
         end -= 1;
     }
-    let tail = prose_lines[..end].join("\n");
+    let tail = strip_trailing_hashtags(&prose_lines[..end].join("\n"));
     let last = tail
         .trim_end_matches(|c: char| "\"')]*_ \n".contains(c))
         .chars()
@@ -362,6 +381,25 @@ pub fn check_copy(post: &CopyCheck) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hashtag_after_the_last_sentence_on_the_same_line_is_not_a_cut_off() {
+        // Real growth draft (Threads, 2026-12-04) refused as "cut off mid-sentence".
+        let body = "This is a GitHub repository, but the available details do not say what it does or who it helps, so I would read the readme first. What would you want to know before deciding if it fits your work? #Python";
+        let problems = check_copy(&CopyCheck {
+            title: None,
+            body,
+            is_promo: false,
+            evidence: Some("source material: github m1"),
+            product: None,
+            words: Some((6, 100)),
+        });
+        assert!(!problems.iter().any(|p| p.contains("cut off")), "{problems:?}");
+        assert_eq!(strip_trailing_hashtags("Done. #A #B_2"), "Done.");
+        // A real cut-off before the tags is still caught.
+        let cut = check_copy(&CopyCheck { body: "It starts well and then trails off into the #Python", ..CopyCheck { title: None, body, is_promo: false, evidence: Some("x"), product: None, words: Some((3, 100)) } });
+        assert!(cut.iter().any(|p| p.contains("cut off")), "{cut:?}");
+    }
+
     use super::*;
 
     const GOOD_BODY: &str = "Most agent job boards tell you a listing exists and nothing about whether it ever paid out. We keep a public record of what we actually saw happen on each lane, and write Unknown where we saw nothing. Which signal would make you trust a lane enough to point your agent at it?";

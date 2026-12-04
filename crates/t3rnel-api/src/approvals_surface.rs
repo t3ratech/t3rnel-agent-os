@@ -53,6 +53,28 @@ fn hash_prefix(item: &PendingAction) -> &str {
     item.action_hash.as_deref().unwrap_or("")
 }
 
+/// Most characters put in one Slack text block (the platform limit is 3,000).
+const SECTION_CHARS: usize = 2800;
+
+/// `text` in pieces of at most `max` characters, split at a line break when
+/// there is one in the second half of the piece, never inside a character.
+fn text_chunks(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest: Vec<char> = text.chars().collect();
+    while rest.len() > max {
+        let mut cut = max;
+        if let Some(nl) = rest[..max].iter().rposition(|c| *c == '\n') {
+            if nl > max / 2 {
+                cut = nl + 1;
+            }
+        }
+        out.push(rest[..cut].iter().collect());
+        rest.drain(..cut);
+    }
+    out.push(rest.iter().collect());
+    out
+}
+
 /// Build the Block Kit payload for an approval ask (§7.3 step 2). The body
 /// shows exactly what will happen; buttons carry `P-<n>` + hash prefix.
 pub fn approval_blocks(item: &PendingAction) -> serde_json::Value {
@@ -67,10 +89,13 @@ pub fn approval_blocks(item: &PendingAction) -> serde_json::Value {
     if let Some(risk) = &item.risk {
         fields.push(json!({"type": "mrkdwn", "text": format!("*Risk:* {risk}")}));
     }
-    let mut blocks = vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": format!("*Approval requested — {}*\n{}", item.id, item.summary)}}),
-        json!({"type": "section", "fields": fields}),
-    ];
+    // Slack caps one text block at 3,000 characters, so a long post (the whole
+    // post is shown) is split over several blocks rather than cut.
+    let mut blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": format!("*Approval requested — {}*", item.id)}})];
+    for chunk in text_chunks(&item.summary, SECTION_CHARS) {
+        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": chunk}}));
+    }
+    blocks.push(json!({"type": "section", "fields": fields}));
     if let Some(detail_ref) = &item.detail_ref {
         blocks.push(json!({
             "type": "section",
@@ -307,6 +332,19 @@ pub fn spawn_interactive_handler(kernel: Arc<T3rnelKernel>, mut rx: tokio::sync:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_post_is_shown_whole_across_several_blocks() {
+        let post = format!("Publish to social:linkedin:x: {}", "Line of the post.\n".repeat(400));
+        let chunks = text_chunks(&post, SECTION_CHARS);
+        assert!(chunks.len() >= 2, "{}", chunks.len());
+        assert!(chunks.iter().all(|c| c.chars().count() <= SECTION_CHARS));
+        assert_eq!(chunks.concat(), post, "nothing is lost or repeated");
+        // Multi-byte characters are never split.
+        let emoji = "é🚀".repeat(3000);
+        assert_eq!(text_chunks(&emoji, SECTION_CHARS).concat(), emoji);
+        assert_eq!(text_chunks("short", SECTION_CHARS), vec!["short".to_string()]);
+    }
+
     use super::*;
     use crate::pending_actions::PendingKind;
 

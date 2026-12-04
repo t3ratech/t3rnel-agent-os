@@ -111,6 +111,10 @@ impl ChannelSender for KernelChannelSender {
     }
 }
 
+/// How much of the post an approval ask carries. Large enough for the longest
+/// post any platform here allows (LinkedIn, 3,000 characters).
+pub(crate) const PUBLISH_SUMMARY_MAX_CHARS: usize = 3500;
+
 /// Whether a Slack delivery error can never succeed on retry. An adapter that
 /// is not connected (its auth check could not reach slack.com) answers
 /// "Channel 'slack' not found. Available channels: []": that is an outage, not
@@ -653,9 +657,10 @@ impl t3rnel_runtime::plugin_grpc::CommsEmitPort for PluginCommsEmit {
         // action_hash covers kind+summary+detail_ref+callback+agent, so an
         // approval for one body can never authorise different bytes (§9).
         let item = pending_actions::create_pending(CreatePendingRequest {
+            // The whole post, so the approver reads exactly what will be published.
             summary: format!(
                 "Publish to {target}: {}",
-                summary.chars().take(200).collect::<String>()
+                summary.chars().take(PUBLISH_SUMMARY_MAX_CHARS).collect::<String>()
             ),
             kind: Some(PendingKind::Approval),
             detail_ref: Some(body_sha256.to_string()),
