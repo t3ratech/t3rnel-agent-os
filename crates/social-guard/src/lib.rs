@@ -25,6 +25,10 @@ pub struct CopyCheck<'a> {
     pub evidence: Option<&'a str>,
     /// Product name the post must name plainly, if this is a product post.
     pub product: Option<&'a str>,
+    /// `(min, max)` body words for this platform. `None` keeps the long-form
+    /// defaults (25-400 words, 35-220 for promo), which suit Moltbook but
+    /// reject a short post on X or Threads.
+    pub words: Option<(usize, usize)>,
 }
 
 // -- text helpers -------------------------------------------------------------
@@ -58,6 +62,18 @@ fn url_host(w: &str) -> String {
         .next()
         .unwrap_or("")
         .to_lowercase()
+}
+
+/// A line made only of hashtags — a closing tag line is not prose.
+fn is_hashtag_line(line: &str) -> bool {
+    let mut any = false;
+    for w in line.split_whitespace() {
+        if !(w.starts_with('#') && w.len() > 1) {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -97,7 +113,9 @@ pub fn overlap(new: &str, old: &str) -> f64 {
 
 // -- lists --------------------------------------------------------------------
 
-const HYPE: &[&str] = &[
+/// Words that read as spam to people and to platform filters. Public so a
+/// drafting prompt can tell the writer which words the reviewer refuses.
+pub const HYPE: &[&str] = &[
     "revolutionary",
     "game-changer",
     "game-changing",
@@ -195,6 +213,48 @@ pub fn drafting_notes(text: &str) -> Option<&'static str> {
     DRAFTING_NOTES.iter().find(|n| l.contains(*n)).copied()
 }
 
+// -- the platform-neutral egress check -------------------------------------------
+
+/// Most links any one post may carry.
+pub const MAX_LINKS_PER_POST: usize = 2;
+
+/// Problems that make text unsafe to send to any platform, regardless of its
+/// length or shape: credentials and our own filesystem layout, a model's
+/// drafting notes, links to blocked domains, and link spam. Unlike
+/// [`check_copy`] this carries no title, length or sentence rules, so it fits
+/// a 200-character post as well as a long one. Empty when the text may go.
+pub fn check_egress(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let lower = text.to_lowercase();
+    for bad in NEVER_PUBLISH {
+        if lower.contains(bad) {
+            out.push(format!("contains {bad:?}, which must never be published"));
+            break;
+        }
+    }
+    for note in DRAFTING_NOTES {
+        if lower.contains(note) {
+            out.push(format!("reads as a model's drafting notes ({note:?})"));
+            break;
+        }
+    }
+    let links: Vec<&str> = text.split_whitespace().filter(|w| is_url(w)).collect();
+    if links.len() > MAX_LINKS_PER_POST {
+        out.push(format!("more than {MAX_LINKS_PER_POST} links"));
+    }
+    for w in &links {
+        let host = url_host(w);
+        if BLOCKED_LINK_DOMAINS
+            .iter()
+            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        {
+            out.push(format!("link to blocked domain {host:?}"));
+            break;
+        }
+    }
+    out
+}
+
 // -- the check -----------------------------------------------------------------
 
 /// Problems with a post's wording; empty when it is fine.
@@ -235,7 +295,7 @@ pub fn check_copy(post: &CopyCheck) -> Vec<String> {
     }
 
     let n_words = words(body).len();
-    let (min, max) = if promo { (35, 220) } else { (25, 400) };
+    let (min, max) = post.words.unwrap_or(if promo { (35, 220) } else { (25, 400) });
     if n_words < min {
         out.push(format!("too short ({n_words} words; at least {min})"));
     }
@@ -249,7 +309,8 @@ pub fn check_copy(post: &CopyCheck) -> Vec<String> {
     let mut end = prose_lines.len();
     while end > 0
         && (prose_lines[end - 1].trim().is_empty()
-            || prose_lines[end - 1].split_whitespace().any(is_url))
+            || prose_lines[end - 1].split_whitespace().any(is_url)
+            || is_hashtag_line(prose_lines[end - 1]))
     {
         end -= 1;
     }
@@ -313,6 +374,7 @@ mod tests {
             is_promo: false,
             evidence: None,
             product: None,
+            words: None,
         });
         assert!(problems.is_empty(), "{problems:?}");
     }
@@ -325,6 +387,7 @@ mod tests {
             is_promo: false,
             evidence: Some("none"),
             product: None,
+            words: None,
         });
         assert!(problems.iter().any(|p| p.contains("figure")), "{problems:?}");
     }
@@ -337,6 +400,7 @@ mod tests {
             is_promo: false,
             evidence: Some("https://example.com/metrics-q3"),
             product: None,
+            words: None,
         });
         assert!(!problems.iter().any(|p| p.contains("figure")), "{problems:?}");
     }
@@ -349,6 +413,7 @@ mod tests {
             is_promo: false,
             evidence: None,
             product: None,
+            words: None,
         });
         assert!(problems.iter().any(|p| p.contains("never be published")), "{problems:?}");
     }
@@ -361,6 +426,7 @@ mod tests {
             is_promo: false,
             evidence: None,
             product: None,
+            words: None,
         });
         assert!(problems.iter().any(|p| p.contains("more than one link")), "{problems:?}");
     }
@@ -374,6 +440,7 @@ mod tests {
                 is_promo: false,
                 evidence: None,
                 product: None,
+                words: None,
             });
             assert!(problems.iter().any(|p| p.contains("blocked domain")), "{url}: {problems:?}");
         }
@@ -387,6 +454,7 @@ mod tests {
             is_promo: false,
             evidence: None,
             product: None,
+            words: None,
         });
         assert!(problems.iter().any(|p| p.contains("drafting notes")), "{problems:?}");
     }
@@ -407,6 +475,7 @@ mod tests {
             is_promo: true,
             evidence: None,
             product: Some("WavePay (payments)"),
+            words: None,
         });
         // body names "T3rnel WavePay" — contains "wavepay" → passes product check
         assert!(!problems.iter().any(|p| p.contains("product is not named")), "{problems:?}");
@@ -420,7 +489,58 @@ mod tests {
             is_promo: false,
             evidence: None,
             product: None,
+            words: None,
         });
         assert!(problems.iter().any(|p| p.contains("finished post")), "{problems:?}");
+    }
+
+    #[test]
+    fn egress_refuses_secrets_paths_notes_and_link_spam() {
+        assert!(check_egress("short and fine. https://github.com/t3ratech/t3rnel-agent-os").is_empty());
+        let secret = check_egress("our key is in /home/tkaviya/.t3rnel");
+        assert!(secret.iter().any(|p| p.contains("/home/")), "{secret:?}");
+        assert!(check_egress("Authorization: Bearer abc").iter().any(|p| p.contains("bearer")));
+        assert!(check_egress("the daemon listens on 127.0.0.1:50051").iter().any(|p| p.contains("127.0.0.1")));
+        assert!(check_egress("one two three https://a.io https://b.io https://c.io")
+            .iter().any(|p| p.contains("links")));
+        assert!(check_egress("buy at https://shop.gumroad.com/l/x").iter().any(|p| p.contains("blocked domain")));
+        let note = DRAFTING_NOTES[0];
+        assert!(check_egress(&format!("text {note} text")).iter().any(|p| p.contains("drafting")));
+    }
+
+    #[test]
+    fn egress_has_no_length_or_title_rules() {
+        assert!(check_egress("Agents, orchestrated.").is_empty());
+    }
+
+    #[test]
+    fn platform_word_bounds_let_a_short_post_through() {
+        let post = "Your agent can read the whole repo in one call. Here is how it works.";
+        let long_form = check_copy(&CopyCheck { title: Some("t"), body: post, ..Default::default() });
+        assert!(long_form.iter().any(|p| p.contains("too short")), "{long_form:?}");
+        let short_form = check_copy(&CopyCheck {
+            title: Some("t"),
+            body: post,
+            words: Some((6, 60)),
+            ..Default::default()
+        });
+        assert!(!short_form.iter().any(|p| p.contains("too short")), "{short_form:?}");
+        let over = check_copy(&CopyCheck {
+            title: Some("t"),
+            body: post,
+            words: Some((1, 5)),
+            ..Default::default()
+        });
+        assert!(over.iter().any(|p| p.contains("too long")), "{over:?}");
+    }
+
+    #[test]
+    fn a_closing_hashtag_line_is_not_judged_as_prose() {
+        let body = "Agents that can operate a browser need permission gates on every action they take.\n#AIagents #MCP";
+        let p = check_copy(&CopyCheck { title: Some("t"), body, words: Some((6, 60)), ..Default::default() });
+        assert!(!p.iter().any(|x| x.contains("finished post")), "{p:?}");
+        let cut = "Agents that can operate a browser need permission gates on every\n#AIagents";
+        let p2 = check_copy(&CopyCheck { title: Some("t"), body: cut, words: Some((3, 60)), ..Default::default() });
+        assert!(p2.iter().any(|x| x.contains("finished post")), "a cut-off sentence must still be caught: {p2:?}");
     }
 }

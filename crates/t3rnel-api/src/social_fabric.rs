@@ -23,6 +23,7 @@ use t3rnel_runtime::plugin_grpc::SocialPort;
 use t3rnel_social::budget::Ledger;
 use t3rnel_social::error::{SocialError, SocialResult};
 use t3rnel_social::file_store::FileStore;
+use t3rnel_social::gate::{EgressGate, EgressVerdict};
 use t3rnel_social::provider::{Credential, PostContent};
 use t3rnel_social::publish::{CredentialResolver, MapCredentials, PublishRequest, Publisher};
 use t3rnel_social::queue::Queue;
@@ -70,6 +71,17 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
     if config.accounts.is_empty() {
         return Ok(None);
     }
+    if config.sentinel_url.trim().is_empty() || config.sentinel_key_ref.trim().is_empty() {
+        return Err(SocialError::InvalidConfig(
+            "[social] sentinel_url and sentinel_key_ref are required: every post is \
+             checked by the sentinel before it is sent"
+                .into(),
+        ));
+    }
+    let sentinel_key = std::env::var(&config.sentinel_key_ref).map_err(|_| {
+        SocialError::MissingCredential("sentinel".into(), config.sentinel_key_ref.clone())
+    })?;
+    let gate = Arc::new(SentinelGate::new(&config.sentinel_url, sentinel_key)?);
 
     let registry = Arc::new(Registry::new());
     registry.register(Arc::new(t3rnel_social::providers::zernio::ZernioProvider::new()));
@@ -101,6 +113,7 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
         ledger.clone(),
         Arc::new(EnvCredentials),
         config.routes.clone(),
+        gate,
     );
 
     let fabric = Arc::new(SocialFabric {
@@ -604,13 +617,47 @@ mod tests {
             routes: vec![],
             limits: Some(BudgetLimits::default()),
             paused: false,
+            sentinel_url: String::new(),
+            sentinel_key_ref: "SOCIAL_TEST_SENTINEL_KEY".into(),
         }
+    }
+
+    /// A local stand-in for the sentinel that answers `allow` to every request
+    /// (the real one is exercised by `sentinel_tests`).
+    async fn config_allowing() -> SocialConfig {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"verdict":"allow"}"#;
+                    let _ = sock
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        std::env::set_var("SOCIAL_TEST_SENTINEL_KEY", "test-key");
+        let mut cfg = config();
+        cfg.sentinel_url = format!("http://{addr}");
+        cfg
     }
 
     #[tokio::test]
     async fn fabric_builds_and_reports_missing_credential() {
         let dir = std::env::temp_dir().join(format!("social-fabric-{}", uuid::Uuid::new_v4()));
-        let fabric = build(&config(), &dir).unwrap().expect("fabric");
+        let fabric = build(&config_allowing().await, &dir).unwrap().expect("fabric");
         let port: Arc<dyn SocialPort> = fabric.clone();
         // Deliver records provider failures on the destination record rather
         // than erroring the RPC — the response carries the reason.
@@ -633,7 +680,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_account_is_refused() {
         let dir = std::env::temp_dir().join(format!("social-fabric-{}", uuid::Uuid::new_v4()));
-        let fabric = build(&config(), &dir).unwrap().expect("fabric");
+        let fabric = build(&config_allowing().await, &dir).unwrap().expect("fabric");
         let err = SocialPort::budget(
             fabric.as_ref(),
             &json!({"account_id": "nope", "class": "promo"}).to_string(),
@@ -647,5 +694,167 @@ mod tests {
     async fn no_accounts_means_no_fabric() {
         let dir = std::env::temp_dir().join(format!("social-fabric-{}", uuid::Uuid::new_v4()));
         assert!(build(&SocialConfig::default(), &dir).unwrap().is_none());
+    }
+}
+
+
+/// The sentinel checkpoint over HTTP. Fail-closed: anything but a clear
+/// `allow` or a clear refusal is `Down`, which holds the post.
+pub struct SentinelGate {
+    client: reqwest::Client,
+    url: String,
+    key: String,
+}
+
+impl SentinelGate {
+    pub fn new(base_url: &str, key: String) -> SocialResult<Self> {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(100))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| SocialError::InvalidConfig(format!("sentinel client: {e}")))?;
+        Ok(Self {
+            client,
+            url: format!("{}/v1/check", base_url.trim_end_matches('/')),
+            key,
+        })
+    }
+}
+
+/// Turn the sentinel's answer into a verdict. "Unreachable"/"unavailable"
+/// findings mean its own engines were down, which is not a verdict on the text.
+pub(crate) fn verdict_from_response(status: u16, body: &[u8]) -> EgressVerdict {
+    if !(200..300).contains(&status) {
+        return EgressVerdict::Down(format!("sentinel answered {status}"));
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return EgressVerdict::Down("sentinel answered non-JSON".into());
+    };
+    match v["verdict"].as_str() {
+        Some("allow") => EgressVerdict::Allow,
+        Some(_) => {
+            let findings: Vec<String> = v["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str().map(|s| s.chars().take(160).collect()))
+                .collect();
+            if findings
+                .iter()
+                .any(|f| f.contains("unreachable") || f.contains("unavailable") || f.contains("no engine"))
+            {
+                return EgressVerdict::Down(findings.join("; "));
+            }
+            EgressVerdict::Refuse(if findings.is_empty() {
+                vec!["the sentinel refused this text (no reason given)".into()]
+            } else {
+                findings
+            })
+        }
+        None => EgressVerdict::Down("sentinel answered without a verdict".into()),
+    }
+}
+
+#[async_trait::async_trait]
+impl EgressGate for SentinelGate {
+    async fn check(&self, text: &str, content_type: &str, account_id: &str) -> EgressVerdict {
+        let body = serde_json::json!({
+            "direction": "egress",
+            "content_type": content_type,
+            "text": text,
+            "context": account_id,
+            "caller": "t3rnel-social",
+            "src_ip": "",
+        });
+        let resp = match self
+            .client
+            .post(&self.url)
+            .header("X-Sentinel-Key", &self.key)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return EgressVerdict::Down(format!("sentinel unreachable: {e}")),
+        };
+        let status = resp.status().as_u16();
+        match resp.bytes().await {
+            Ok(b) => verdict_from_response(status, &b),
+            Err(e) => EgressVerdict::Down(format!("sentinel body unreadable: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod sentinel_tests {
+    use super::*;
+
+    #[test]
+    fn allow_refuse_and_down_are_told_apart() {
+        assert_eq!(verdict_from_response(200, br#"{"verdict":"allow"}"#), EgressVerdict::Allow);
+        assert_eq!(
+            verdict_from_response(200, br#"{"verdict":"refuse","findings":["leaks a secret"]}"#),
+            EgressVerdict::Refuse(vec!["leaks a secret".into()])
+        );
+        assert!(matches!(
+            verdict_from_response(200, br#"{"verdict":"refuse","findings":["engine unreachable"]}"#),
+            EgressVerdict::Down(_)
+        ));
+        assert!(matches!(verdict_from_response(200, br#"{"verdict":"refuse"}"#), EgressVerdict::Refuse(_)));
+        assert!(matches!(verdict_from_response(503, b""), EgressVerdict::Down(_)));
+        assert!(matches!(verdict_from_response(200, b"<html>"), EgressVerdict::Down(_)));
+        assert!(matches!(verdict_from_response(200, br#"{}"#), EgressVerdict::Down(_)));
+    }
+
+    #[tokio::test]
+    async fn unreachable_gate_is_down_never_allow() {
+        let gate = SentinelGate::new("http://127.0.0.1:1", "k".into()).unwrap();
+        assert!(matches!(gate.check("hello", "social_post", "a1").await, EgressVerdict::Down(_)));
+    }
+
+    #[tokio::test]
+    async fn gate_sends_the_signed_request_the_sentinel_expects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"verdict":"allow"}"#;
+            sock.write_all(
+                format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body).as_bytes(),
+            ).await.unwrap();
+            req
+        });
+        let gate = SentinelGate::new(&format!("http://{addr}"), "the-key".into()).unwrap();
+        assert_eq!(gate.check("hello world", "publish", "acct").await, EgressVerdict::Allow);
+        let req = server.await.unwrap().to_lowercase();
+        assert!(req.starts_with("post /v1/check"), "{req}");
+        assert!(req.contains("x-sentinel-key: the-key"), "{req}");
+        assert!(req.contains("\"content_type\":\"publish\""), "{req}");
+        assert!(req.contains("\"direction\":\"egress\""), "{req}");
+        assert!(req.contains("hello world"), "{req}");
+    }
+
+    #[test]
+    fn build_refuses_to_start_without_sentinel_config() {
+        let cfg = SocialConfig {
+            accounts: vec![t3rnel_social::SocialAccount {
+                id: "a".into(),
+                platform: "x".into(),
+                provider: None,
+                label: None,
+                credential_ref: "K".into(),
+                credential_fields: Default::default(),
+                policy: None,
+                disabled: false,
+            }],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let err = build(&cfg, dir.path()).err().expect("must refuse");
+        assert!(err.to_string().contains("sentinel_url"), "{err}");
     }
 }

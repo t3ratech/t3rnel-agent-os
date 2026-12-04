@@ -115,6 +115,7 @@ async fn start_test_server_with_provider_and_audio(
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     let app = Router::new()
@@ -1163,6 +1164,7 @@ async fn start_test_server_with_auth(api_key: &str) -> TestServer {
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     let api_key = state.kernel.config.api_key.trim().to_string();

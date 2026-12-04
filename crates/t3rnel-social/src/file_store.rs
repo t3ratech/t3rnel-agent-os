@@ -119,6 +119,25 @@ impl DestinationStore for FileStore {
         Ok(out)
     }
 
+    async fn list_by_account(&self, account_id: &str) -> SocialResult<Vec<DestinationRecord>> {
+        let mut out = Vec::new();
+        let mut entries = tokio::fs::read_dir(&self.dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| SocialError::Internal(format!("read {}: {e}", path.display())))?;
+            let record: DestinationRecord = serde_json::from_slice(&bytes)?;
+            if record.account_id == account_id {
+                out.push(record);
+            }
+        }
+        Ok(out)
+    }
+
     async fn delete(&self, id: &str) -> SocialResult<()> {
         let _guard = self.lock.lock().await;
         match tokio::fs::remove_file(self.path(id)).await {

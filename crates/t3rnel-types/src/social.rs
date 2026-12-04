@@ -210,4 +210,13 @@ pub struct SocialConfig {
     /// Master kill switch: when true every publish/read/act is refused.
     #[serde(default)]
     pub paused: bool,
+    /// Base URL of the sentinel gate every post is checked against at send
+    /// time (e.g. `http://127.0.0.1:5055`). Required when accounts exist.
+    #[serde(default)]
+    pub sentinel_url: String,
+    /// Name of the environment variable holding the sentinel's API key.
+    /// Required when accounts exist: an unsigned call is judged by the
+    /// strictest policy and would refuse valid posts.
+    #[serde(default)]
+    pub sentinel_key_ref: String,
 }

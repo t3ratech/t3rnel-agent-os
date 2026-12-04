@@ -31,6 +31,7 @@ pub trait DestinationStore: Send + Sync {
     async fn get(&self, id: &str) -> SocialResult<Option<DestinationRecord>>;
     async fn list_by_state(&self, state: DestinationState) -> SocialResult<Vec<DestinationRecord>>;
     async fn list_due(&self, now: chrono::DateTime<chrono::Utc>) -> SocialResult<Vec<DestinationRecord>>;
+    async fn list_by_account(&self, account_id: &str) -> SocialResult<Vec<DestinationRecord>>;
     async fn delete(&self, id: &str) -> SocialResult<()>;
 }
 
@@ -81,6 +82,17 @@ impl DestinationStore for MemoryStore {
                 matches!(r.state, DestinationState::Queued | DestinationState::Waiting)
                     && r.scheduled_for.is_none_or(|t| t <= now)
             })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_by_account(&self, account_id: &str) -> SocialResult<Vec<DestinationRecord>> {
+        Ok(self
+            .inner
+            .read()
+            .await
+            .values()
+            .filter(|r| r.account_id == account_id)
             .cloned()
             .collect())
     }
@@ -141,6 +153,19 @@ impl Queue {
 
     pub async fn due(&self) -> SocialResult<Vec<DestinationRecord>> {
         self.store.list_due(Utc::now()).await
+    }
+
+    /// Every record for one account created at or after `since` — the history
+    /// the duplicate check compares new text against. Failed and refused posts
+    /// are included: wording we already tried to send counts as sent.
+    pub async fn recent_for_account(
+        &self,
+        account_id: &str,
+        since: chrono::DateTime<Utc>,
+    ) -> SocialResult<Vec<DestinationRecord>> {
+        let mut records = self.store.list_by_account(account_id).await?;
+        records.retain(|r| r.created_at >= since);
+        Ok(records)
     }
 
     pub async fn unconfirmed(&self) -> SocialResult<Vec<DestinationRecord>> {

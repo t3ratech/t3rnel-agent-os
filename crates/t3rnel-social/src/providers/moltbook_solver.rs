@@ -425,6 +425,21 @@ fn word_windows(chunks: &[&str]) -> Vec<String> {
     words
 }
 
+/// Is "time" in the challenge a word of its own, not just the "ti me" inside a
+/// scattered "centimeters" / "kilometers"? True when "time" occurs more often
+/// than "timeter" does.
+fn time_is_a_word(text: &str) -> bool {
+    let letters: String = collapse(
+        &text
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_lowercase())
+            .collect::<String>(),
+    );
+    let (times, units) = (letters.matches("time").count(), letters.matches("timeter").count());
+    units == 0 || times > units
+}
+
 /// The one operation, or `None`. A lone symbol between the two numbers counts;
 /// a symbol stuck to a word (`ToTaL*`) is noise and does not. A symbol that
 /// disagrees with a word is never guessed at.
@@ -482,8 +497,11 @@ fn operation_basis(text: &str) -> (Option<Op>, bool) {
                         }
                     })
             });
-            let whole_hit =
-                *op == Op::Mul && words.iter().any(|w| WHOLE_WORDS_MUL.contains(&w.as_str()));
+            // "centimeters" arrives scattered ("cen ti me ter s") and its
+            // "ti me" reads as the word "time": a unit is not a multiplier.
+            let whole_hit = *op == Op::Mul
+                && time_is_a_word(text)
+                && words.iter().any(|w| WHOLE_WORDS_MUL.contains(&w.as_str()));
             if stem_hit || whole_hit {
                 word_op = Some(*op);
                 break 'outer;
@@ -982,5 +1000,15 @@ mod tests {
         );
         let (s, _) = run("what is the sound of one claw", &[("m1", None)]).await;
         assert_eq!(s.answer, None);
+    }
+
+    #[test]
+    fn a_scattered_centimeters_is_not_the_word_time() {
+        // Real challenge: 23 cm/s, slows by 7 cm/s. The rules multiplied (161.00)
+        // because "cen ti me ter s" contains "ti me".
+        const SLOWS: &str = "A] LoO b-StErRr SsW^iMmS [At} TwEnTy^ ThReE <CeN ti.Me TeR s> PeR| SeCoNd ~AnD/ SlO wS] By {SeVeN} CeN<tImEtErS> PeR| SeCoNd -WhAt} Is^ NeW/ SpEeD?";
+        assert_eq!(solve(SLOWS), Some(16.0));
+        // A real "times" still multiplies, even beside a unit.
+        assert_eq!(solve("twenty three centimeters times seven"), Some(161.0));
     }
 }

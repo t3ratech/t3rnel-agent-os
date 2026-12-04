@@ -76,6 +76,7 @@ async fn start_test_server() -> TestServer {
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     let app = Router::new()

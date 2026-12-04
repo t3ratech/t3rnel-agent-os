@@ -7,6 +7,7 @@ description = "Social transport fabric — providers, budget ledger, queues and 
 
 [dependencies]
 t3rnel-types = { path = "../t3rnel-types" }
+social-guard = { path = "../social-guard" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

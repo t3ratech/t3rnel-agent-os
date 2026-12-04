@@ -1385,7 +1385,9 @@ pub async fn build_router(
             loop {
                 tick.tick().await;
                 flush_service.flush_digests(chrono::Utc::now()).await;
-                flush_service.flush_outbox(100).await;
+                flush_service
+                    .flush_outbox(t3rnel_conversations::service::OUTBOX_FLUSH_BATCH)
+                    .await;
             }
         });
         // Mailbox mirrors (§5.10): poll each configured AgentMail inbox and

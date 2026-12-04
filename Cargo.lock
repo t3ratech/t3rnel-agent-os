@@ -5474,6 +5474,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "social-guard",
  "t3rnel-types",
  "thiserror 2.0.21",
  "tokio",

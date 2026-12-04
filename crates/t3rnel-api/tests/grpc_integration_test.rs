@@ -79,6 +79,7 @@ async fn start_grpc_server_with_api_key(api_key: &str) -> TestGrpcServer {
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
     let addr = t3rnel_api::grpc::start_grpc_server(state.clone(), 0)
         .await

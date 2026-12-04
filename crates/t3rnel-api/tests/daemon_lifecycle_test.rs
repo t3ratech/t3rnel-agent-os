@@ -132,6 +132,7 @@ async fn test_full_daemon_lifecycle() {
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     let app = Router::new()
@@ -273,6 +274,7 @@ async fn test_server_immediate_responsiveness() {
         ),
         plugin_dispatch: None,
         social_fabric: None,
+        conversations_emit: std::sync::OnceLock::new(),
     });
 
     let app = Router::new()

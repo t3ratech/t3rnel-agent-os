@@ -20,6 +20,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use crate::budget::{Ledger, Refusal};
+use crate::gate::{content_type_for, EgressGate, EgressVerdict};
 use crate::error::{SocialError, SocialResult};
 use crate::provider::{Credential, PendingProgress, PostContent, PostResult, PublishOutcome};
 use crate::queue::Queue;
@@ -54,6 +55,9 @@ pub struct Publisher {
     /// tests bind a map.
     credentials: Arc<dyn CredentialResolver>,
     routes: Vec<crate::types::SocialRoute>,
+    /// Content checkpoint asked at send time (the sentinel). Required: a
+    /// publisher with no gate would publish unchecked text.
+    gate: Arc<dyn EgressGate>,
 }
 
 /// Resolves `credential_ref` (+ optional per-account fields) into a
@@ -100,6 +104,7 @@ impl Publisher {
         ledger: Arc<tokio::sync::RwLock<Ledger>>,
         credentials: Arc<dyn CredentialResolver>,
         routes: Vec<crate::types::SocialRoute>,
+        gate: Arc<dyn EgressGate>,
     ) -> Self {
         Self {
             queue,
@@ -107,6 +112,7 @@ impl Publisher {
             ledger,
             credentials,
             routes,
+            gate,
         }
     }
 
@@ -117,6 +123,16 @@ impl Publisher {
     /// between intent and delivery leaves a `Queued` row the reconciler can
     /// pick up rather than a silent loss.
     pub async fn publish(&self, request: PublishRequest) -> SocialResult<DestinationRecord> {
+        // Static findings first and before anything is written: a refused post
+        // must not leave a record that holds the text we refused to send.
+        crate::gate::check_new_post(
+            &self.queue,
+            &request.account.id,
+            &request.content.text,
+            request.class,
+            &request.content_hash,
+        )
+        .await?;
         let record = self
             .queue
             .enqueue(
@@ -154,6 +170,46 @@ impl Publisher {
         destination_id: &str,
         request: &PublishRequest,
     ) -> SocialResult<DestinationRecord> {
+        // The sentinel is asked at send time, so a scheduled post is judged when
+        // it goes out, not when it was queued, and is the last and slowest gate.
+        match self
+            .gate
+            .check(
+                &request.content.text,
+                content_type_for(request.class, &request.content.text),
+                &request.account.id,
+            )
+            .await
+        {
+            EgressVerdict::Allow => {}
+            EgressVerdict::Refuse(findings) => {
+                // Judged and refused: terminal, never retried as written.
+                return self
+                    .queue
+                    .record_attempt(
+                        destination_id,
+                        "sentinel",
+                        AttemptOutcome::Failed,
+                        None,
+                        Some(format!("refused by the sentinel: {}", findings.join("; "))),
+                    )
+                    .await;
+            }
+            EgressVerdict::Down(why) => {
+                // Not judged: held and retried later, never sent unchecked.
+                return self
+                    .queue
+                    .record_attempt(
+                        destination_id,
+                        "sentinel",
+                        AttemptOutcome::Refused,
+                        None,
+                        Some(format!("sentinel gate down: {why}")),
+                    )
+                    .await;
+            }
+        }
+
         let candidates = self.registry.candidates(&request.account, &self.routes);
         if candidates.is_empty() {
             // No route at all is terminal, not a spacing refusal — Failed
@@ -529,6 +585,15 @@ mod tests {
         }
     }
 
+    struct ScriptedGate(std::sync::Mutex<EgressVerdict>);
+
+    #[async_trait::async_trait]
+    impl EgressGate for ScriptedGate {
+        async fn check(&self, _: &str, _: &str, _: &str) -> EgressVerdict {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
     fn harness() -> (
         Publisher,
         Arc<Registry>,
@@ -548,6 +613,7 @@ mod tests {
                 ledger.clone(),
                 Arc::new(creds),
                 vec![],
+                Arc::new(ScriptedGate(std::sync::Mutex::new(EgressVerdict::Allow))),
             ),
             registry,
             ledger,
@@ -598,5 +664,94 @@ mod tests {
         let rec = pub_.publish(request()).await.unwrap();
         assert_eq!(rec.state, DestinationState::Queued); // refused → requeued
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn harness_with_gate(
+        verdict: EgressVerdict,
+    ) -> (Publisher, Arc<Registry>, Arc<Queue>, Arc<AtomicUsize>) {
+        let registry = Arc::new(Registry::new());
+        let ledger = Arc::new(tokio::sync::RwLock::new(Ledger::new(BudgetLimits::default())));
+        let mut creds = MapCredentials::new();
+        creds.insert("K", Credential::new("secret"));
+        let queue = Arc::new(Queue::new(Arc::new(MemoryStore::new())));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let pub_ = Publisher::new(
+            queue.clone(),
+            registry.clone(),
+            ledger.clone(),
+            Arc::new(creds),
+            vec![],
+            Arc::new(ScriptedGate(std::sync::Mutex::new(verdict))),
+        );
+        registry.register(Arc::new(StubProvider {
+            id: "stub",
+            platforms: &["x"],
+            calls: calls.clone(),
+            behavior: StubBehavior::PublishOk,
+        }));
+        (pub_, registry, queue, calls)
+    }
+
+    async fn registered(pub_: &Publisher) {
+        pub_.ledger.write().await.register_account(&account(), Default::default());
+    }
+
+    #[tokio::test]
+    async fn text_with_a_secret_is_refused_before_any_record_exists() {
+        let (pub_, _r, queue, calls) = harness_with_gate(EgressVerdict::Allow);
+        registered(&pub_).await;
+        let mut req = request();
+        req.content.text = "debug: Authorization: Bearer abc123 on 127.0.0.1:50051".into();
+        let err = pub_.publish(req).await.unwrap_err();
+        assert!(matches!(err, SocialError::Refused(ref m) if m.contains("must never be published")), "{err}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "provider was called for a refused post");
+        let all = queue.recent_for_account("a1", chrono::Utc::now() - chrono::Duration::days(1)).await.unwrap();
+        assert!(all.is_empty(), "the refused text was persisted: {all:?}");
+    }
+
+    #[tokio::test]
+    async fn near_duplicate_of_an_earlier_post_is_refused() {
+        let (pub_, _r, _q, calls) = harness_with_gate(EgressVerdict::Allow);
+        registered(&pub_).await;
+        let mut first = request();
+        first.content_hash = "h1".into();
+        first.content.text = "Agents that operate files browsers and processes natively with persistent memory and explicit permission gates on every action they take".into();
+        pub_.publish(first).await.unwrap();
+        let mut again = request();
+        again.content_hash = "h2".into();
+        again.content.text = "Agents that operate files browsers and processes natively with persistent memory and explicit permission gates on every action you allow".into();
+        let err = pub_.publish(again).await.unwrap_err();
+        assert!(matches!(err, SocialError::Refused(ref m) if m.contains("already posted")), "{err}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn identical_hash_is_refused_even_for_text_too_short_to_shingle() {
+        let (pub_, _r, _q, _c) = harness_with_gate(EgressVerdict::Allow);
+        registered(&pub_).await;
+        pub_.publish(request()).await.unwrap();
+        let err = pub_.publish(request()).await.unwrap_err();
+        assert!(matches!(err, SocialError::Refused(ref m) if m.contains("identical")), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sentinel_refusal_is_terminal_and_nothing_is_sent() {
+        let (pub_, _r, _q, calls) = harness_with_gate(EgressVerdict::Refuse(vec!["leaks an incident".into()]));
+        registered(&pub_).await;
+        let rec = pub_.publish(request()).await.unwrap();
+        assert_eq!(rec.state, DestinationState::Failed, "a judged refusal must not be retried");
+        assert!(rec.last_error.as_deref().unwrap_or("").contains("leaks an incident"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn sentinel_down_holds_the_post_and_sends_nothing() {
+        let (pub_, _r, _q, calls) = harness_with_gate(EgressVerdict::Down("unreachable".into()));
+        registered(&pub_).await;
+        let rec = pub_.publish(request()).await.unwrap();
+        assert_ne!(rec.state, DestinationState::Published);
+        assert_ne!(rec.state, DestinationState::Failed, "an unjudged post must be retried, not failed");
+        assert!(rec.last_error.as_deref().unwrap_or("").contains("sentinel gate down"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "text went out without the gate's verdict");
     }
 }

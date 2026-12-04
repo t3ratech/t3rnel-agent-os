@@ -18,6 +18,7 @@
 pub mod budget;
 pub mod error;
 pub mod file_store;
+pub mod gate;
 pub mod net_guard;
 pub mod provider;
 pub mod providers;
