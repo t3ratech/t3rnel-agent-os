@@ -117,6 +117,14 @@ impl TelemetryService {
         let mut group_index: HashMap<(String, String), usize> = HashMap::new();
 
         for line in &lines {
+            // The conversations pipeline logs its own delivery failures. Turning
+            // those into envelopes feeds the pipeline its own failures: each
+            // failed delivery logs a warning, which becomes an envelope, which
+            // fails to deliver. Lines the pipeline wrote about itself never
+            // re-enter it.
+            if is_pipeline_self_line(&line.text) {
+                continue;
+            }
             // Alert engine sees every line (rules choose their own floor).
             for alert in self.engine.observe(line, now) {
                 if active_silences.contains(&format!("sig:{}", alert.signature)) {
@@ -156,6 +164,15 @@ impl TelemetryService {
         }
         out
     }
+}
+
+/// True for a log line the comms pipeline or the telemetry service itself
+/// wrote (their tracing targets or the `conversations:` message prefix).
+pub(crate) fn is_pipeline_self_line(text: &str) -> bool {
+    text.contains("t3rnel_conversations")
+        || text.contains("t3rnel_telemetry")
+        || text.contains(" conversations: ")
+        || text.contains("telemetry: ")
 }
 
 fn line_envelope(source: &str, severity: Severity, count: usize, text: &str) -> Envelope {
@@ -218,4 +235,21 @@ fn config_rule_to_engine(r: &ConfigRule) -> AlertRule {
 
 fn first_words(s: &str, n: usize) -> String {
     s.split_whitespace().take(n).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_self_lines_are_recognised_and_real_lines_are_not() {
+        assert!(is_pipeline_self_line(
+            "2026-12-03T12:56:37Z WARN t3rnel_conversations::service: conversations: delivery failed dest=slack:#a error=x"
+        ));
+        assert!(is_pipeline_self_line("2026-12-03T12:56:37Z DEBUG t3rnel_telemetry::service: telemetry: line-envelope cap hit"));
+        assert!(!is_pipeline_self_line(
+            "2026-12-03T12:56:37Z WARN t3rnel_api::server: whatsapp gateway connection closed"
+        ));
+        assert!(!is_pipeline_self_line("[Health] Key 3 (google) transport error: fetch failed"));
+    }
 }

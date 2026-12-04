@@ -102,6 +102,11 @@ pub struct DeliveryOutcome {
 
 const MAX_OUTBOUND_PER_SEC: f64 = 1.0;
 const MAX_DELIVERY_ATTEMPTS: u32 = 8;
+/// Rows tried per destination per flush tick, and rows per tick overall.
+const FLUSH_PER_DEST: usize = 10;
+pub const OUTBOX_FLUSH_BATCH: usize = 200;
+/// An unsent delivery older than this is retired instead of retried.
+const OUTBOX_RETENTION_HOURS: i64 = 12;
 
 pub struct ConversationsService {
     routes: RouteTable,
@@ -156,16 +161,46 @@ impl ConversationsService {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
+        let outbox = Outbox::open(db_path)?;
+        let digests = Self::load_digests(&outbox)?;
         Ok(Self {
             routes: RouteTable::new(&config.routes),
             destinations: config.destinations.clone(),
-            outbox: Outbox::open(db_path)?,
+            outbox,
             breakers: BreakerRegistry::new(MAX_OUTBOUND_PER_SEC),
             sender,
             audit: Mutex::new(Vec::new()),
-            digests: Mutex::new(std::collections::HashMap::new()),
+            digests: Mutex::new(digests),
             silences: crate::silence::SilenceStore::for_db(db_path),
         })
+    }
+
+    /// Rebuild the in-memory digest buffers from the durable table, so a
+    /// restart mid-window delivers the window's items instead of losing them.
+    /// A corrupt row is a hard error: dropping it silently would lose the item.
+    fn load_digests(
+        outbox: &Outbox,
+    ) -> rusqlite::Result<std::collections::HashMap<String, DigestBuffer>> {
+        let mut map: std::collections::HashMap<String, DigestBuffer> = std::collections::HashMap::new();
+        for (dest, route, window_secs, started, json) in outbox.digest_load()? {
+            let env: Envelope = serde_json::from_str(&json).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
+            })?;
+            let buf = map.entry(dest).or_insert_with(|| DigestBuffer {
+                envelopes: Vec::new(),
+                window: Duration::from_secs(window_secs),
+                route: route.clone(),
+                started,
+            });
+            if started < buf.started {
+                buf.started = started;
+            }
+            if Duration::from_secs(window_secs) < buf.window {
+                buf.window = Duration::from_secs(window_secs);
+            }
+            buf.envelopes.push(env);
+        }
+        Ok(map)
     }
 
     /// Reload routes/destinations after a config change.
@@ -332,8 +367,9 @@ impl ConversationsService {
             }
 
             // breaker: rate limit / circuit open → leave pending
-            if self.breakers.acquire(&dest_key, route.rate_limit.map(|r| r as f64 / 60.0)).is_err() {
-                let _ = self.outbox.mark_failed(env.id, &dest_key, "rate_limited", None, MAX_DELIVERY_ATTEMPTS);
+            if let Err(wait) = self.breakers.acquire(&dest_key, route.rate_limit.map(|r| r as f64 / 60.0)) {
+                // Nothing was tried, so this is a deferral, not a failed attempt.
+                let _ = self.outbox.defer(env.id, &dest_key, wait.as_secs().max(1));
                 deliveries.push(DeliveryOutcome {
                     route: route.name.clone(),
                     dest: route.dest.clone(),
@@ -433,6 +469,21 @@ impl ConversationsService {
         }
         // Multiple digest routes can share a destination — buffer once.
         if !buf.envelopes.iter().any(|e| e.id == env.id) {
+            match serde_json::to_string(&env) {
+                Ok(json) => {
+                    if let Err(e) = self.outbox.digest_add(
+                        env.id,
+                        &route.dest,
+                        &route.name,
+                        window.as_secs(),
+                        buf.started,
+                        &json,
+                    ) {
+                        warn!(error=%e, "conversations: durable digest buffer write failed");
+                    }
+                }
+                Err(e) => warn!(error=%e, "conversations: digest envelope not serialisable"),
+            }
             buf.envelopes.push(env);
         }
     }
@@ -462,6 +513,7 @@ impl ConversationsService {
     pub async fn flush_digests(&self, now: DateTime<Utc>) {
         for (dest, route_label, envs) in self.take_due_digests(now) {
             if parse_destination(&dest).0 == "dashboard" || envs.is_empty() {
+                let _ = self.outbox.digest_clear(&dest);
                 continue;
             }
             // Data-class ceiling applies at flush time, same as full format.
@@ -478,14 +530,23 @@ impl ConversationsService {
                     outcome: "ceiling_violation".into(),
                     detail: Some(format!("all {} item(s) exceeded ceiling", envs.len())),
                 });
+                let _ = self.outbox.digest_clear(&dest);
                 continue;
             }
             let text = render_digest(&dest, &kept, dropped);
             let digest_id = Uuid::new_v4();
             if let Err(e) = self.outbox.enqueue(digest_id, &dest, &text, &route_label) {
+                // Keep the durable buffer: the next tick must find the items again.
                 warn!(error=%e, "conversations: digest outbox enqueue failed");
+                self.digests.lock().unwrap().entry(dest.clone()).or_insert_with(|| DigestBuffer {
+                    envelopes: Vec::new(),
+                    window: Duration::from_secs(0),
+                    route: route_label.clone(),
+                    started: now,
+                }).envelopes.extend(envs.iter().cloned());
                 continue;
             }
+            let _ = self.outbox.digest_clear(&dest);
             self.record(AuditRecord {
                 at: Utc::now(),
                 envelope_id: digest_id,
@@ -501,7 +562,13 @@ impl ConversationsService {
     /// Retry pass over the outbox: deliver everything due. Called on a
     /// timer by the API layer.
     pub async fn flush_outbox(&self, limit: usize) {
-        let due = match self.outbox.due(limit, Utc::now()) {
+        let cutoff = Utc::now() - chrono::Duration::hours(OUTBOX_RETENTION_HOURS);
+        match self.outbox.expire_unsent_before(cutoff) {
+            Ok(0) => {}
+            Ok(n) => warn!(retired = n, "conversations: retired unsent deliveries past retention"),
+            Err(e) => warn!(error=%e, "conversations: outbox expiry failed"),
+        }
+        let due = match self.outbox.due(FLUSH_PER_DEST, limit, Utc::now()) {
             Ok(v) => v,
             Err(e) => {
                 warn!(error=%e, "conversations: outbox due() failed");
@@ -511,14 +578,16 @@ impl ConversationsService {
         for entry in due {
             let (platform, target) = parse_destination(&entry.dest);
             if platform == "dashboard" {
+                // Dashboard rows have no remote; they must not sit at the head
+                // of the queue forever.
+                let _ = self.outbox.mark_sent(entry.envelope_id, &entry.dest, None);
                 continue;
             }
-            if self
-                .breakers
-                .acquire(&entry.dest, Some(MAX_OUTBOUND_PER_SEC))
-                .is_err()
-            {
-                continue; // still cooling down
+            if let Err(wait) = self.breakers.acquire(&entry.dest, Some(MAX_OUTBOUND_PER_SEC)) {
+                // Still cooling down: move this row behind the others rather
+                // than leaving it first in line for every later tick.
+                let _ = self.outbox.defer(entry.envelope_id, &entry.dest, wait.as_secs().max(1));
+                continue;
             }
             match self
                 .sender
@@ -848,5 +917,73 @@ mod tests {
         assert!(out.contains("×2"), "repeats must collapse with a count: {out}");
         assert!(out.contains("delivery failed"), "{out}");
         assert!(out.contains("mail mirror: poll failed"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn digest_is_delivered_even_behind_a_flood_of_stale_retries() {
+        // Regression: ~51,000 failed #sys-alerts rows sat at the head of a
+        // global oldest-first batch of 100, so a WhatsApp digest queued behind
+        // them was never attempted.
+        let sender = Arc::new(MockSender { calls: AtomicUsize::new(0), fail: false });
+        let svc = svc(vec![digest_route("wa", "whatsapp:operator", "30m")], sender.clone());
+        for i in 0..400 {
+            let id = Uuid::new_v4();
+            svc.outbox.enqueue(id, "slack:#sys-alerts", &format!("stale {i}"), "r").unwrap();
+            svc.outbox.mark_failed(id, "slack:#sys-alerts", "boom", Some(0), MAX_DELIVERY_ATTEMPTS).unwrap();
+        }
+        let mut env = Envelope::new(Source::Core, "dig.test");
+        env.title = "instagram post published".into();
+        let out = svc.emit(env).await;
+        assert_eq!(out.deliveries[0].state, "digest_buffered");
+        svc.flush_digests(Utc::now() + chrono::Duration::minutes(31)).await;
+        svc.flush_outbox(OUTBOX_FLUSH_BATCH).await;
+        let sent_wa = svc.outbox.due(10, 1000, Utc::now() + chrono::Duration::hours(1)).unwrap()
+            .iter().filter(|e| e.dest == "whatsapp:operator").count();
+        assert_eq!(sent_wa, 0, "the digest row must have been delivered, not left due");
+        let counts: std::collections::HashMap<_, _> = svc.outbox_counts().into_iter().collect();
+        assert!(counts.get("sent").copied().unwrap_or(0) >= 1, "nothing was sent: {counts:?}");
+    }
+
+    #[tokio::test]
+    async fn digest_buffer_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        let cfg = ConversationsConfig {
+            routes: vec![digest_route("wa", "whatsapp:operator", "2h")],
+            ..Default::default()
+        };
+        let sender = Arc::new(MockSender { calls: AtomicUsize::new(0), fail: false });
+        {
+            let svc = ConversationsService::open(&path, &cfg, sender.clone()).unwrap();
+            let mut env = Envelope::new(Source::Core, "dig.test");
+            env.title = "buffered before restart".into();
+            svc.emit(env).await;
+            assert_eq!(svc.digests.lock().unwrap()["whatsapp:operator"].envelopes.len(), 1);
+        }
+        let svc = ConversationsService::open(&path, &cfg, sender.clone()).unwrap();
+        assert_eq!(
+            svc.digests.lock().unwrap()["whatsapp:operator"].envelopes.len(), 1,
+            "a restart mid-window lost the buffered item"
+        );
+        svc.flush_digests(Utc::now() + chrono::Duration::hours(3)).await;
+        assert!(svc.digests.lock().unwrap().is_empty());
+        assert!(svc.outbox.digest_load().unwrap().is_empty(), "durable buffer not cleared after flush");
+        svc.flush_outbox(OUTBOX_FLUSH_BATCH).await;
+        assert_eq!(sender.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn rate_limited_inline_send_is_deferred_not_failed() {
+        let sender = Arc::new(MockSender { calls: AtomicUsize::new(0), fail: false });
+        let svc = svc(vec![alert_route()], sender.clone());
+        for _ in 0..40 {
+            let mut env = Envelope::new(Source::Core, "alert");
+            env.severity = Severity::Error;
+            svc.emit(env).await;
+        }
+        let counts: std::collections::HashMap<_, _> = svc.outbox_counts().into_iter().collect();
+        assert_eq!(counts.get("failed"), None, "a held-back send was recorded as a failed attempt: {counts:?}");
+        assert!(counts.get("pending").copied().unwrap_or(0) > 0);
+        assert!(counts.get("sent").copied().unwrap_or(0) > 0);
     }
 }
