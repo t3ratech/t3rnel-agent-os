@@ -92,6 +92,170 @@ pub fn count_records(records: &[DestinationRecord], account_id: &str, since: Dat
     c
 }
 
+/// Moltbook first, then X, Instagram, Facebook, LinkedIn, then everything else
+/// alphabetically by platform and account.
+pub fn display_rank(platform: &str) -> usize {
+    ["moltbook", "x", "instagram", "facebook", "linkedin"]
+        .iter()
+        .position(|p| *p == platform)
+        .unwrap_or(usize::MAX)
+}
+
+pub fn sort_accounts(accounts: &mut [AccountDigest]) {
+    accounts.sort_by(|a, b| {
+        display_rank(&a.platform)
+            .cmp(&display_rank(&b.platform))
+            .then_with(|| a.platform.cmp(&b.platform))
+            .then_with(|| a.account_id.cmp(&b.account_id))
+    });
+}
+
+fn platform_emoji(platform: &str) -> &'static str {
+    match platform {
+        "x" | "twitter" => "🐦",
+        "facebook" => "📘",
+        "instagram" => "📸",
+        "linkedin" => "💼",
+        "threads" => "🧵",
+        "moltbook" => "🦞",
+        "tiktok" => "🎵",
+        "youtube" => "▶️",
+        "telegram" => "✈️",
+        _ => "🌐",
+    }
+}
+
+/// One request the fabric sent, for counting against a quota.
+#[derive(Debug, Clone)]
+pub struct AttemptStamp {
+    pub account_id: String,
+    pub platform: String,
+    pub provider: String,
+    pub at: DateTime<Utc>,
+}
+
+/// A quota and how much of it is spent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitUsage {
+    pub label: String,
+    /// The account (per-account rules) or the provider/platform scope.
+    pub scope: String,
+    pub used: u32,
+    pub limit: u32,
+    pub window_hours: u32,
+}
+
+impl LimitUsage {
+    pub fn left(&self) -> u32 {
+        self.limit.saturating_sub(self.used)
+    }
+}
+
+/// Count `attempts` inside each rule's window. A per-account rule gives one
+/// entry per account that has used the provider or platform, plus one for each
+/// of `all_accounts` that matches so an unused allowance still shows in full.
+pub fn limit_usage(
+    rules: &[t3rnel_types::social::SocialLimitRule],
+    attempts: &[AttemptStamp],
+    all_accounts: &[(String, String)],
+    now: DateTime<Utc>,
+) -> Vec<LimitUsage> {
+    let mut out = Vec::new();
+    for r in rules {
+        let from = now - Duration::hours(r.window_hours as i64);
+        let matching = |provider: &str, platform: &str| {
+            (r.provider.is_empty() || r.provider == provider)
+                && (r.platform.is_empty() || r.platform == platform)
+        };
+        let inside = |a: &&AttemptStamp| a.at >= from && matching(&a.provider, &a.platform);
+        if r.per_account {
+            let mut ids: Vec<&String> = attempts.iter().filter(inside).map(|a| &a.account_id).collect();
+            for (id, platform) in all_accounts {
+                // An account only appears when the rule can apply to it.
+                if r.platform.is_empty() || r.platform == *platform {
+                    ids.push(id);
+                }
+            }
+            ids.sort();
+            ids.dedup();
+            for id in ids {
+                let used = attempts.iter().filter(inside).filter(|a| &a.account_id == id).count() as u32;
+                // A provider-only rule is shown for accounts that used it.
+                if used == 0 && !r.provider.is_empty() {
+                    continue;
+                }
+                out.push(LimitUsage {
+                    label: r.label.clone(),
+                    scope: id.clone(),
+                    used,
+                    limit: r.limit,
+                    window_hours: r.window_hours,
+                });
+            }
+        } else {
+            out.push(LimitUsage {
+                label: r.label.clone(),
+                scope: String::new(),
+                used: attempts.iter().filter(inside).count() as u32,
+                limit: r.limit,
+                window_hours: r.window_hours,
+            });
+        }
+    }
+    out
+}
+
+fn window_label(hours: u32) -> String {
+    match hours {
+        24 => "today".to_string(),
+        h if h % 24 == 0 && h >= 48 => format!("in {} days", h / 24),
+        h => format!("in {h}h"),
+    }
+}
+
+/// The "API limits" block of the Slack digest. Empty when nothing is tracked.
+pub fn render_limits(limits: &[LimitUsage]) -> String {
+    if limits.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n🔌 *API limits*\n");
+    for l in limits {
+        let scope = if l.scope.is_empty() { String::new() } else { format!(" · {}", l.scope) };
+        let icon = if l.left() == 0 {
+            "🛑"
+        } else if l.left() * 5 <= l.limit {
+            "🟠"
+        } else {
+            "🟢"
+        };
+        out.push_str(&format!(
+            "  {icon} {}{scope}: {}/{} used {}, {} left\n",
+            l.label,
+            l.used,
+            l.limit,
+            window_label(l.window_hours),
+            l.left()
+        ));
+    }
+    out
+}
+
+/// Put the limits block before the sentinel/stall footer so a stall warning
+/// stays the last thing in the message.
+pub fn insert_limits(body: String, limits: &str) -> String {
+    if limits.is_empty() {
+        return body;
+    }
+    let at = ["\n🛡 Sentinel blocked", "\n⚠ No posts"]
+        .iter()
+        .filter_map(|m| body.find(m))
+        .min();
+    match at {
+        Some(i) => format!("{}{}{}", &body[..i], limits, &body[i..]),
+        None => format!("{body}{limits}"),
+    }
+}
+
 /// Everything the digest says about one account.
 #[derive(Debug, Clone)]
 pub struct AccountDigest {
@@ -194,6 +358,24 @@ fn stat_line(a: &AccountDigest) -> String {
     }
 }
 
+/// How many posts the period holds for this account. The fabric's own records
+/// are exact for accounts it publishes for. An account another plugin drives
+/// (Moltbook) leaves no fabric record, so the platform's post counter movement
+/// since the last digest is the count; with no baseline yet it is unknown.
+pub fn posted_count(a: &AccountDigest) -> Option<usize> {
+    if a.counts.published > 0 {
+        return Some(a.counts.published);
+    }
+    match (&a.stats, &a.previous) {
+        (Some(s), Some(p)) => match (s.posts, p.posts) {
+            (Some(n), Some(b)) => Some((n - b).max(0) as usize),
+            _ => Some(0),
+        },
+        (Some(s), None) if s.posts.is_some() => None,
+        _ => Some(0),
+    }
+}
+
 /// Did this account post in the period? `None` = cannot tell yet.
 ///
 /// The fabric's own records are the truth for accounts it publishes for. An
@@ -227,6 +409,9 @@ struct Header<'a> {
 }
 
 fn render(accounts: &[AccountDigest], h: &Header, full: bool) -> String {
+    let mut sorted = accounts.to_vec();
+    sort_accounts(&mut sorted);
+    let accounts = &sorted[..];
     let mut out = format!(
         "📊 Social digest: last {}h, as of {}\n",
         h.period_hours,
@@ -235,23 +420,40 @@ fn render(accounts: &[AccountDigest], h: &Header, full: bool) -> String {
     let mut stalled = Vec::new();
     for a in accounts {
         let c = &a.counts;
-        out.push_str(&format!("\n*{}* ({})\n", a.account_id, a.platform));
-        let mut line = format!("  {} posted", c.published);
+        out.push_str(&format!(
+            "\n{} *{}* ({})\n",
+            platform_emoji(&a.platform),
+            a.account_id,
+            a.platform
+        ));
+        let posted = match posted_count(a) {
+            Some(n) => n.to_string(),
+            None => "posted: first digest, no baseline yet".to_string(),
+        };
+        let mut line = if posted_count(a).is_some() {
+            format!("  ✅ {posted} posted")
+        } else {
+            format!("  ✅ {posted}")
+        };
         if c.failed > 0 {
-            line.push_str(&format!(", {} failed", c.failed));
+            line.push_str(&format!(", ❌ {} failed", c.failed));
         }
         if c.sentinel_refused > 0 {
             line.push_str(&format!(" ({} refused by the sentinel)", c.sentinel_refused));
         }
         if c.unconfirmed > 0 {
-            line.push_str(&format!(", {} unconfirmed", c.unconfirmed));
+            line.push_str(&format!(", ❓ {} unconfirmed", c.unconfirmed));
         }
         out.push_str(&line);
         out.push('\n');
-        out.push_str(&format!("  {}\n", stat_line(a)));
-        if let Some(t) = c.last_post_at {
+        out.push_str(&format!("  📈 {}\n", stat_line(a)));
+        // An account another plugin drives has no fabric record of its recent posts,
+        // so a "last post" from its old records would read as stale next to a
+        // counter that just moved.
+        let counter_only = c.published == 0 && posted_count(a).is_some_and(|n| n > 0);
+        if let (Some(t), false) = (c.last_post_at, counter_only) {
             out.push_str(&format!(
-                "  last post {} {}\n",
+                "  🕒 last post {} {}\n",
                 local_label(t, h.offset),
                 c.last_post_url.clone().unwrap_or_default()
             ));
@@ -259,13 +461,13 @@ fn render(accounts: &[AccountDigest], h: &Header, full: bool) -> String {
         if full {
             let class = a.class_left.map_or("no cap".to_string(), |n| n.to_string());
             out.push_str(&format!(
-                "  limits: {} left today, {} of its class{}\n",
+                "  🎯 limits: {} left today, {} of its class{}\n",
                 a.account_left,
                 class,
-                if a.paused { ", PAUSED" } else { "" }
+                if a.paused { ", ⏸ PAUSED" } else { "" }
             ));
             if let Some(e) = &c.last_error {
-                out.push_str(&format!("  last error: {}\n", e.chars().take(160).collect::<String>()));
+                out.push_str(&format!("  ⚠️ last error: {}\n", e.chars().take(160).collect::<String>()));
             }
         }
         if posted_in_period(a) == Some(false) && !a.paused {
@@ -276,7 +478,7 @@ fn render(accounts: &[AccountDigest], h: &Header, full: bool) -> String {
         let total: usize = by.values().sum();
         let detail = by.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ");
         out.push_str(&format!(
-            "\nSentinel blocked: {total}{}\n",
+            "\n🛡 Sentinel blocked: {total}{}\n",
             if total > 0 { format!(" ({detail})") } else if *read == 0 { " (audit unreadable)".into() } else { String::new() }
         ));
     }
@@ -472,6 +674,111 @@ mod tests {
     }
 
     #[test]
+    fn a_platform_driven_account_shows_its_counter_movement_as_posted_not_zero() {
+        // Real digest: Moltbook showed "0 posted" next to "posts 401 (+2)".
+        let mut a = acct("moltbook_main", "moltbook");
+        a.stats = Some(Stats { posts: Some(401), ..Default::default() });
+        a.previous = Some(Stats { posts: Some(399), ..Default::default() });
+        assert_eq!(posted_count(&a), Some(2));
+        let text = render_whatsapp(&[a.clone()], 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        assert!(text.contains("2 posted") && !text.contains("0 posted"), "{text}");
+        // The fabric's own record wins when there is one.
+        a.counts.published = 5;
+        assert_eq!(posted_count(&a), Some(5));
+        // No baseline: unknown, never a false zero.
+        let mut first = acct("moltbook_main", "moltbook");
+        first.stats = Some(Stats { posts: Some(401), ..Default::default() });
+        assert_eq!(posted_count(&first), None);
+        let text = render_whatsapp(&[first], 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        assert!(text.contains("no baseline yet") && !text.contains("0 posted"), "{text}");
+    }
+
+    #[test]
+    fn a_counter_only_account_does_not_show_a_stale_last_post() {
+        let mut a = acct("moltbook_main", "moltbook");
+        a.stats = Some(Stats { posts: Some(411), ..Default::default() });
+        a.previous = Some(Stats { posts: Some(410), ..Default::default() });
+        a.counts.last_post_at = Some(t("2026-12-04T09:10:00Z"));
+        a.counts.last_post_url = Some("https://example.com/old".into());
+        let text = render_whatsapp(&[a.clone()], 2, t("2026-12-04T22:00:00Z"), 0, &None);
+        assert!(text.contains("1 posted") && !text.contains("last post"), "{text}");
+        // A fabric-driven account keeps its last post.
+        a.stats = None;
+        a.previous = None;
+        let text = render_whatsapp(&[a], 2, t("2026-12-04T22:00:00Z"), 0, &None);
+        assert!(text.contains("last post"), "{text}");
+    }
+
+    #[test]
+    fn accounts_are_listed_moltbook_x_instagram_facebook_linkedin_then_the_rest() {
+        let list = vec![
+            acct("tg_main", "telegram"),
+            acct("linkedin_teratech", "linkedin"),
+            acct("facebook_teratech", "facebook"),
+            acct("x_t3ratech", "x"),
+            acct("threads_t3ratech", "threads"),
+            acct("instagram_t3ratech", "instagram"),
+            acct("moltbook_main", "moltbook"),
+        ];
+        let text = render_whatsapp(&list, 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        let pos = |id: &str| text.find(id).unwrap_or_else(|| panic!("{id} missing: {text}"));
+        let order = ["moltbook_main", "x_t3ratech", "instagram_t3ratech", "facebook_teratech", "linkedin_teratech", "tg_main", "threads_t3ratech"];
+        for w in order.windows(2) {
+            assert!(pos(w[0]) < pos(w[1]), "{} must come before {}: {text}", w[0], w[1]);
+        }
+    }
+
+    #[test]
+    fn limits_count_attempts_in_the_window_per_provider_and_account() {
+        use t3rnel_types::social::SocialLimitRule;
+        let now = t("2026-12-04T10:00:00Z");
+        let stamp = |acct: &str, provider: &str, at: &str| AttemptStamp {
+            account_id: acct.into(),
+            platform: "x".into(),
+            provider: provider.into(),
+            at: t(at),
+        };
+        let attempts = vec![
+            stamp("x_a", "buffer", "2026-12-04T09:00:00Z"),
+            stamp("x_a", "buffer", "2026-11-20T09:00:00Z"),
+            stamp("x_a", "buffer", "2026-10-01T09:00:00Z"), // outside 30 days
+            stamp("x_b", "zernio", "2026-12-04T09:00:00Z"),
+        ];
+        let rules = vec![
+            SocialLimitRule { label: "Buffer".into(), provider: "buffer".into(), platform: String::new(), window_hours: 720, limit: 1000, per_account: true },
+            SocialLimitRule { label: "X today".into(), provider: String::new(), platform: "x".into(), window_hours: 24, limit: 5, per_account: false },
+        ];
+        let accounts = vec![("x_a".to_string(), "x".to_string()), ("x_b".to_string(), "x".to_string())];
+        let u = limit_usage(&rules, &attempts, &accounts, now);
+        let buffer: Vec<_> = u.iter().filter(|l| l.label == "Buffer").collect();
+        assert_eq!(buffer.len(), 1, "x_b never used Buffer so shows no Buffer line: {u:?}");
+        assert_eq!((buffer[0].scope.as_str(), buffer[0].used, buffer[0].left()), ("x_a", 2, 998));
+        let x = u.iter().find(|l| l.label == "X today").unwrap();
+        assert_eq!((x.used, x.left()), (2, 3), "both accounts count against the platform's day");
+        let text = render_limits(&u);
+        assert!(text.contains("Buffer · x_a: 2/1000 used in 30 days, 998 left"), "{text}");
+        assert!(text.contains("X today: 2/5 used today, 3 left"), "{text}");
+        assert!(render_limits(&[]).is_empty());
+    }
+
+    #[test]
+    fn limits_go_above_the_footer_so_a_stall_warning_stays_last() {
+        let body = "head\n\n🛡 Sentinel blocked: 1\n\n⚠ No posts in the last 2h: a\n".to_string();
+        let out = insert_limits(body, "\n🔌 *API limits*\n  x\n");
+        let (l, s) = (out.find("API limits").unwrap(), out.find("Sentinel").unwrap());
+        assert!(l < s && out.trim_end().ends_with("a"), "{out}");
+        assert_eq!(insert_limits("b".into(), ""), "b");
+    }
+
+    #[test]
+    fn an_exhausted_quota_is_marked_and_whatsapp_never_gets_the_limits() {
+        let l = LimitUsage { label: "Upload-Post uploads".into(), scope: String::new(), used: 10, limit: 10, window_hours: 720 };
+        assert!(render_limits(&[l]).contains("🛑 Upload-Post uploads: 10/10"));
+        let wa = render_whatsapp(&[acct("a", "x")], 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        assert!(!wa.contains("API limits"));
+    }
+
+    #[test]
     fn whatsapp_is_plain_and_slack_carries_the_limits_and_errors() {
         let mut a = acct("x_t3ratech", "x");
         a.counts.failed = 1;
@@ -482,7 +789,7 @@ mod tests {
         for forbidden in ["limits:", "left today", "last error", "PAUSED"] {
             assert!(!wa.contains(forbidden), "WhatsApp must not carry {forbidden:?}: {wa}");
         }
-        assert!(sl.contains("limits: 5 left today, 3 of its class, PAUSED"), "{sl}");
+        assert!(sl.contains("limits: 5 left today, 3 of its class, ⏸ PAUSED"), "{sl}");
         assert!(sl.contains("last error: buffer HTTP 401"), "{sl}");
         assert!(wa.contains("1 failed") && sl.contains("1 failed"));
     }

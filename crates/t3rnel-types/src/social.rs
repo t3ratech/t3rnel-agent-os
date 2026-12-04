@@ -260,6 +260,53 @@ pub struct SocialDigestConfig {
     /// the provider does not report anyway.
     #[serde(default)]
     pub skip_stats_for: Vec<String>,
+    /// Provider and platform quotas shown on the Slack digest as
+    /// "used / limit, left". Usage is counted from the fabric's own attempt
+    /// records (one per request it sent), so it never spends a request.
+    #[serde(default = "default_limit_rules")]
+    pub limits: Vec<SocialLimitRule>,
+}
+
+/// One quota the digest tracks: attempts through `provider` and/or for
+/// accounts on `platform` within a rolling window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocialLimitRule {
+    /// Shown in the digest, e.g. "Buffer".
+    pub label: String,
+    /// Count only attempts made through this provider. Empty = any.
+    #[serde(default)]
+    pub provider: String,
+    /// Count only accounts on this platform. Empty = any.
+    #[serde(default)]
+    pub platform: String,
+    /// Rolling window in hours (24 = a day, 720 = 30 days).
+    pub window_hours: u32,
+    pub limit: u32,
+    /// One line per account instead of one for the whole rule (Buffer's
+    /// allowance is per channel).
+    #[serde(default)]
+    pub per_account: bool,
+}
+
+fn default_limit_rules() -> Vec<SocialLimitRule> {
+    vec![
+        SocialLimitRule {
+            label: "Buffer requests".into(),
+            provider: "buffer".into(),
+            platform: String::new(),
+            window_hours: 720,
+            limit: 1000,
+            per_account: true,
+        },
+        SocialLimitRule {
+            label: "Upload-Post uploads".into(),
+            provider: "upload-post".into(),
+            platform: String::new(),
+            window_hours: 720,
+            limit: 10,
+            per_account: false,
+        },
+    ]
 }
 
 fn digest_true() -> bool {
@@ -281,6 +328,7 @@ impl Default for SocialDigestConfig {
             slack: true,
             sentinel_audit_path: String::new(),
             skip_stats_for: Vec::new(),
+            limits: default_limit_rules(),
         }
     }
 }

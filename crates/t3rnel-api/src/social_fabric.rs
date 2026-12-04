@@ -241,7 +241,9 @@ impl SocialFabric {
         };
         let period = self.digest.period_hours.max(1);
         let since = now - chrono::Duration::hours(period as i64);
-        let history_from = now - chrono::Duration::hours(24);
+        // The longest quota window decides how far back attempts are read.
+        let widest = self.digest.limits.iter().map(|l| l.window_hours).max().unwrap_or(24).max(24);
+        let history_from = now - chrono::Duration::hours(widest as i64);
 
         let mut ids: Vec<&String> = self.accounts.keys().collect();
         ids.sort();
@@ -259,6 +261,17 @@ impl SocialFabric {
                     .await
                     .map_err(|e| e.to_string())?;
                 let counts = crate::social_digest::count_records(&records, &id, since);
+                let stamps: Vec<crate::social_digest::AttemptStamp> = records
+                    .iter()
+                    .flat_map(|r| r.attempt_chain.iter())
+                    .filter(|a| a.outcome != t3rnel_social::types::AttemptOutcome::Refused)
+                    .map(|a| crate::social_digest::AttemptStamp {
+                        account_id: id.clone(),
+                        platform: account.platform.clone(),
+                        provider: a.provider.clone(),
+                        at: a.started_at,
+                    })
+                    .collect();
                 let (stats, stats_error) = if self.digest.skip_stats_for.contains(&id) {
                     (None, Some("not collected: a read would spend the provider's request quota".to_string()))
                 } else {
@@ -281,7 +294,7 @@ impl SocialFabric {
                     .read()
                     .await
                     .budget_remaining(&account, PostClass::OrganicMaterial);
-                Ok::<AccountDigest, String>(AccountDigest {
+                Ok::<(AccountDigest, Vec<crate::social_digest::AttemptStamp>), String>((AccountDigest {
                     account_id: id,
                     platform: account.platform.clone(),
                     counts,
@@ -291,13 +304,24 @@ impl SocialFabric {
                     account_left: view.account_daily_remaining,
                     class_left: view.class_daily_remaining,
                     paused: view.paused,
-                })
+                }, stamps))
             }
         });
         let mut accounts = Vec::new();
+        let mut attempts = Vec::new();
         for r in futures::future::join_all(reads).await {
-            accounts.push(r?);
+            let (a, stamps) = r?;
+            accounts.push(a);
+            attempts.extend(stamps);
         }
+        let known: Vec<(String, String)> =
+            accounts.iter().map(|a| (a.account_id.clone(), a.platform.clone())).collect();
+        let limits = crate::social_digest::render_limits(&crate::social_digest::limit_usage(
+            &self.digest.limits,
+            &attempts,
+            &known,
+            now,
+        ));
 
         let blocked = if self.digest.sentinel_audit_path.trim().is_empty() {
             None
@@ -318,7 +342,10 @@ impl SocialFabric {
                 self.digest.slack,
                 "digest.social.slack",
                 "Social digest (limits and thresholds)",
-                crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
+                crate::social_digest::insert_limits(
+                    crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
+                    &limits,
+                ),
             ),
         ] {
             if !enabled {

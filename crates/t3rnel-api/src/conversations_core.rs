@@ -101,12 +101,7 @@ impl ChannelSender for KernelChannelSender {
             .map_err(|e| {
                 // Heuristic: unknown channel/auth errors are permanent;
                 // transport and rate-limit errors are retryable.
-                let permanent = e.contains("not found")
-                    || e.contains("unknown channel")
-                    || e.contains("channel_not_found")
-                    || e.contains("not_in_channel")
-                    || e.contains("invalid_auth")
-                    || e.contains("account_inactive");
+                let permanent = is_permanent_slack_error(&e);
                 if permanent {
                     SendError::permanent(e)
                 } else {
@@ -114,6 +109,41 @@ impl ChannelSender for KernelChannelSender {
                 }
             })
     }
+}
+
+/// Whether a Slack delivery error can never succeed on retry. An adapter that
+/// is not connected (its auth check could not reach slack.com) answers
+/// "Channel 'slack' not found. Available channels: []": that is an outage, not
+/// a missing channel, and treating it as permanent dropped the whole digest.
+pub(crate) fn is_permanent_slack_error(e: &str) -> bool {
+    if e.contains("Available channels: []") {
+        return false;
+    }
+    e.contains("not found")
+        || e.contains("unknown channel")
+        || e.contains("channel_not_found")
+        || e.contains("not_in_channel")
+        || e.contains("invalid_auth")
+        || e.contains("account_inactive")
+}
+
+/// Every number the operator reads WhatsApp on: the owner and the "also
+/// notify" handset(s), comma- or semicolon-separated, trimmed, deduplicated
+/// (digits only, so `+263…` and `263…` are one number), order kept.
+pub(crate) fn operator_recipients(owner: Option<&str>, also: Option<&str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in [owner, also].into_iter().flatten() {
+        for part in raw.split([',', ';']) {
+            let part = part.trim();
+            let digits: String = part.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() || !seen.insert(digits) {
+                continue;
+            }
+            out.push(part.to_string());
+        }
+    }
+    out
 }
 
 impl KernelChannelSender {
@@ -135,33 +165,67 @@ impl KernelChannelSender {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| SendError::retryable(format!("whatsapp client: {e}"), None))?;
-        let (path, body) = if matches!(target, "" | "operator" | "owner") {
-            ("/notify", serde_json::json!({ "text": text }))
+        let operator = matches!(target, "" | "operator" | "owner");
+        let recipients: Vec<String> = if operator {
+            let owner = self.kernel.resolve_credential("T3RNEL_WHATSAPP_OWNER");
+            let also = self.kernel.resolve_credential("T3RNEL_WHATSAPP_ALSO_NOTIFY");
+            operator_recipients(owner.as_deref(), also.as_deref())
         } else {
-            (
-                "/message/send",
-                serde_json::json!({ "to": target, "text": text }),
-            )
+            vec![target.to_string()]
         };
-        let resp = client
-            .post(format!("{}{}", gateway.trim_end_matches('/'), path))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| {
-                SendError::retryable(format!("whatsapp gateway unreachable: {e}"), None)
-            })?;
-        if resp.status().is_success() {
-            Ok(format!("whatsapp:{target} ts={}", chrono::Utc::now().timestamp()))
+        let base = gateway.trim_end_matches('/').to_string();
+        // No operator number configured: the gateway resolves its own owner.
+        let sends: Vec<(&str, serde_json::Value, String)> = if recipients.is_empty() {
+            vec![("/notify", serde_json::json!({ "text": text }), "operator".into())]
         } else {
-            let status = resp.status();
-            let detail = resp.text().await.unwrap_or_default();
-            let msg = format!("whatsapp gateway HTTP {status}: {}", &detail[..detail.len().min(200)]);
-            if status.is_client_error() {
-                Err(SendError::permanent(msg))
-            } else {
-                Err(SendError::retryable(msg, None))
+            recipients
+                .iter()
+                .map(|to| {
+                    (
+                        "/message/send",
+                        serde_json::json!({ "to": to, "text": text }),
+                        to.clone(),
+                    )
+                })
+                .collect()
+        };
+        let mut delivered = 0usize;
+        let mut last_err: Option<SendError> = None;
+        for (path, body, to) in sends {
+            match client.post(format!("{base}{path}")).json(&body).send().await {
+                Err(e) => {
+                    last_err = Some(SendError::retryable(
+                        format!("whatsapp gateway unreachable ({to}): {e}"),
+                        None,
+                    ));
+                }
+                Ok(resp) if resp.status().is_success() => delivered += 1,
+                Ok(resp) => {
+                    let status = resp.status();
+                    let detail = resp.text().await.unwrap_or_default();
+                    let msg = format!(
+                        "whatsapp gateway HTTP {status} ({to}): {}",
+                        &detail[..detail.len().min(200)]
+                    );
+                    last_err = Some(if status.is_client_error() {
+                        SendError::permanent(msg)
+                    } else {
+                        SendError::retryable(msg, None)
+                    });
+                }
             }
+        }
+        // One handset reached is a delivery: retrying would send the message
+        // twice to the handset that already has it.
+        if delivered > 0 {
+            Ok(format!(
+                "whatsapp:{target} to={delivered} ts={}",
+                chrono::Utc::now().timestamp()
+            ))
+        } else {
+            Err(last_err.unwrap_or_else(|| {
+                SendError::retryable("whatsapp: nothing to send".to_string(), None)
+            }))
         }
     }
 
@@ -666,6 +730,33 @@ pub fn router(state: ConversationsCoreState) -> Router {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_disconnected_slack_adapter_is_an_outage_not_a_missing_channel() {
+        use super::is_permanent_slack_error as perm;
+        // Real failure: slack.com unreachable, so the digest was dropped for good.
+        assert!(!perm("Channel 'slack' not found. Available channels: []"));
+        assert!(perm("slack channel '#nope' not found"));
+        assert!(perm("channel_not_found"));
+        assert!(perm("invalid_auth"));
+        assert!(!perm("slack directory list: conversations.list: transport: timed out"));
+    }
+
+    #[test]
+    fn operator_recipients_covers_every_handset_once() {
+        use super::operator_recipients;
+        assert_eq!(
+            operator_recipients(Some("263700000001"), Some("263700000002")),
+            vec!["263700000001", "263700000002"]
+        );
+        // The same number written two ways is one recipient.
+        assert_eq!(
+            operator_recipients(Some("+263700000001"), Some("263700000001; 263700000002")),
+            vec!["+263700000001", "263700000002"]
+        );
+        assert_eq!(operator_recipients(None, Some(" , ")), Vec::<String>::new());
+        assert!(operator_recipients(None, None).is_empty());
+    }
+
     use super::*;
 
     #[test]
