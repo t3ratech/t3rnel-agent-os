@@ -38,6 +38,11 @@ pub const HOST_SERVICES: &[&str] = &[
     // grants core owns (e.g. the shared Google broker); token material never
     // crosses the plugin boundary.
     "auth",
+    // `social` is the broadcast-publishing fabric (`t3rnel-social`): the
+    // plugin asks it to publish, read and act on social accounts and never
+    // holds a platform credential. The runtime gates the gRPC `Social`
+    // service on this declaration.
+    "social",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -852,6 +857,17 @@ mod tests {
             "  detect: {}",
         );
         assert!(violations_of(&empty).contains(&Violation::NoDetection));
+    }
+
+    #[test]
+    fn a_plugin_may_require_the_social_fabric_and_an_unknown_service_is_still_refused() {
+        let base = r#"requires: { storage: ">=1", http: ">=1" }"#;
+        assert!(VLC.contains(base), "fixture changed; update this test");
+        let yaml = VLC.replace(base, r#"requires: { storage: ">=1", http: ">=1", social: ">=1" }"#);
+        let m = Manifest::parse(&yaml).expect("social is a known host service");
+        assert!(m.requires.contains_key("social"));
+        let bogus = yaml.replace("social:", "not_a_service:");
+        assert!(Manifest::parse(&bogus).is_err(), "an unknown host service must still be refused");
     }
 
     #[test]
