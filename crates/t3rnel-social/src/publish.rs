@@ -268,7 +268,19 @@ impl Publisher {
             let credential = match self.credentials.resolve(&request.account).await {
                 Ok(c) => c,
                 Err(e) => {
+                    // Never skip a provider silently: the attempt is recorded
+                    // with its reason, so a failure names which provider was
+                    // tried and why it could not be used.
                     last_error = e.to_string();
+                    self.queue
+                        .record_attempt(
+                            destination_id,
+                            provider.identifier(),
+                            AttemptOutcome::Refused,
+                            None,
+                            Some(format!("credential: {e}")),
+                        )
+                        .await?;
                     continue;
                 }
             };

@@ -75,10 +75,17 @@ impl Registry {
             }
         }
 
-        if let Some(platform_defaults) = defaults.get(&account.platform) {
-            for id in platform_defaults {
-                if !ordered_ids.contains(id) {
-                    ordered_ids.push(id.clone());
+        // A pinned account is bound to its provider: its credential belongs to
+        // that provider, so falling through to a platform default would send
+        // the credential (a Zernio key) to another provider (Buffer) and fail
+        // with a misleading 401. Other providers only if the operator lists
+        // them in an explicit route. Unpinned accounts use the platform default.
+        if account.provider.is_none() {
+            if let Some(platform_defaults) = defaults.get(&account.platform) {
+                for id in platform_defaults {
+                    if !ordered_ids.contains(id) {
+                        ordered_ids.push(id.clone());
+                    }
                 }
             }
         }
@@ -170,5 +177,39 @@ mod tests {
         a.provider = Some("beta".into());
         let candidates = reg.candidates(&a, &[]);
         assert_eq!(candidates[0].identifier(), "beta");
+    }
+
+    #[test]
+    fn a_pinned_account_never_falls_through_to_a_platform_default() {
+        // Real failure: a Zernio-credentialed Facebook account fell through to
+        // Buffer, which was sent the Zernio key and answered 401.
+        let reg = Registry::new();
+        reg.register(Arc::new(FakeProvider("zernio", &["facebook"])));
+        reg.register(Arc::new(FakeProvider("buffer", &["facebook"])));
+        let mut a = account("facebook");
+        a.provider = Some("zernio".into());
+        let ids: Vec<_> = reg.candidates(&a, &[]).iter().map(|p| p.identifier()).collect();
+        assert_eq!(ids, vec!["zernio"], "the whole list, not just its first element");
+    }
+
+    #[test]
+    fn a_pinned_account_still_uses_providers_the_operator_routed_explicitly() {
+        let reg = Registry::new();
+        reg.register(Arc::new(FakeProvider("zernio", &["facebook"])));
+        reg.register(Arc::new(FakeProvider("direct", &["facebook"])));
+        reg.register(Arc::new(FakeProvider("buffer", &["facebook"])));
+        let mut a = account("facebook");
+        a.provider = Some("zernio".into());
+        let routes = vec![SocialRoute { platform: "facebook".into(), providers: vec!["direct".into()] }];
+        let ids: Vec<_> = reg.candidates(&a, &routes).iter().map(|p| p.identifier()).collect();
+        assert_eq!(ids, vec!["zernio", "direct"]);
+    }
+
+    #[test]
+    fn an_unpinned_account_still_gets_the_platform_default() {
+        let reg = Registry::new();
+        reg.register(Arc::new(FakeProvider("zernio", &["facebook"])));
+        let ids: Vec<_> = reg.candidates(&account("facebook"), &[]).iter().map(|p| p.identifier()).collect();
+        assert_eq!(ids, vec!["zernio"]);
     }
 }
