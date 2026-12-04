@@ -219,4 +219,68 @@ pub struct SocialConfig {
     /// strictest policy and would refuse valid posts.
     #[serde(default)]
     pub sentinel_key_ref: String,
+    /// The periodic all-networks digest (`[social.digest]`).
+    #[serde(default)]
+    pub digest: SocialDigestConfig,
+}
+
+/// `[social.digest]`: one combined report of every social account, sent on a
+/// schedule whether or not anything was posted. A digest that stops saying
+/// "posts: 393" is how a stalled account is noticed, so it is sent even when
+/// nothing happened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocialDigestConfig {
+    /// Master switch.
+    #[serde(default = "digest_true")]
+    pub enabled: bool,
+    /// Hours between digests.
+    #[serde(default = "digest_period")]
+    pub period_hours: u32,
+    /// Quiet period `HH:MM` to `HH:MM` in local time (wraps midnight); a digest
+    /// that falls inside it is held until it ends. Empty = never quiet.
+    #[serde(default)]
+    pub quiet_start: String,
+    #[serde(default)]
+    pub quiet_end: String,
+    /// Local offset from UTC in hours, used for the quiet period and labels.
+    #[serde(default)]
+    pub utc_offset_hours: i32,
+    /// Send the plain version (no limits or thresholds) to WhatsApp.
+    #[serde(default = "digest_true")]
+    pub whatsapp: bool,
+    /// Send the full version (limits, thresholds, errors) to Slack.
+    #[serde(default = "digest_true")]
+    pub slack: bool,
+    /// The sentinel's audit file, for the "sentinel blocked" line. Empty = omit.
+    #[serde(default)]
+    pub sentinel_audit_path: String,
+    /// Accounts whose platform stats are not read. A stats read is a request
+    /// against the provider's quota; Buffer's free plan allows 1,000 a month
+    /// per channel, and a digest every two hours would spend it on numbers
+    /// the provider does not report anyway.
+    #[serde(default)]
+    pub skip_stats_for: Vec<String>,
+}
+
+fn digest_true() -> bool {
+    true
+}
+fn digest_period() -> u32 {
+    2
+}
+
+impl Default for SocialDigestConfig {
+    fn default() -> Self {
+        SocialDigestConfig {
+            enabled: true,
+            period_hours: 2,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            utc_offset_hours: 0,
+            whatsapp: true,
+            slack: true,
+            sentinel_audit_path: String::new(),
+            skip_stats_for: Vec::new(),
+        }
+    }
 }

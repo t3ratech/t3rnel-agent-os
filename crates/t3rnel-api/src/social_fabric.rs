@@ -43,6 +43,36 @@ pub struct SocialFabric {
     /// Attached after the conversations core boots; until then outcomes are
     /// recorded but not announced.
     comms: std::sync::OnceLock<Arc<ConversationsService>>,
+    /// `[social.digest]` and where its state lives.
+    digest: t3rnel_types::social::SocialDigestConfig,
+    state_dir: std::path::PathBuf,
+}
+
+/// The sentinel's blocks since `since`, read from the tail of its audit file.
+/// An unreadable file gives zero lines read, which the digest reports as
+/// "audit unreadable" rather than as zero blocks.
+fn read_sentinel_blocks(
+    path: &str,
+    since: chrono::DateTime<chrono::Utc>,
+) -> (std::collections::BTreeMap<String, usize>, usize) {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 4 * 1024 * 1024;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return (Default::default(), 0);
+    };
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = size.saturating_sub(TAIL);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return (Default::default(), 0);
+    }
+    let mut raw = Vec::new();
+    if f.read_to_end(&mut raw).is_err() {
+        return (Default::default(), 0);
+    }
+    let text = String::from_utf8_lossy(&raw);
+    // A tail read usually starts mid-line.
+    let text = if start > 0 { text.split_once('\n').map_or("", |(_, r)| r) } else { &text };
+    crate::social_digest::blocked_by_caller(text, since)
 }
 
 /// `credential_ref` names an environment variable holding the secret.
@@ -137,6 +167,8 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
         accounts,
         _store: store,
         comms: std::sync::OnceLock::new(),
+        digest: config.digest.clone(),
+        state_dir: state_dir.to_path_buf(),
     });
 
     // Durable scheduler: records carry their content (content_json) and
@@ -148,10 +180,172 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
         tokio::spawn(async move { fabric.scheduler_loop().await });
     }
 
+    if config.digest.enabled {
+        let fabric = fabric.clone();
+        tokio::spawn(async move { fabric.digest_loop().await });
+    }
+
     Ok(Some(fabric))
 }
 
 impl SocialFabric {
+    fn digest_state_path(&self) -> std::path::PathBuf {
+        self.state_dir.join("social").join("digest-state.json")
+    }
+
+    /// Check once a minute whether a digest is due. Sent whether or not
+    /// anything was posted: a digest that only reports successes cannot show
+    /// that posting stopped. A digest due inside the quiet period waits for its
+    /// end. Nothing is sent before the conversations core is attached.
+    async fn digest_loop(self: Arc<Self>) {
+        // Let the conversations core attach before the first check.
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        loop {
+            let now = chrono::Utc::now();
+            if self.comms.get().is_some() {
+                let state = match crate::social_digest::DigestState::load(&self.digest_state_path()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        // Never resend or reset history on a corrupt state file.
+                        tracing::error!(error = %e, "social digest: state unreadable; digest paused until fixed");
+                        tokio::time::sleep(Duration::from_secs(300)).await;
+                        continue;
+                    }
+                };
+                let quiet = crate::social_digest::in_quiet_hours(
+                    now,
+                    self.digest.utc_offset_hours,
+                    &self.digest.quiet_start,
+                    &self.digest.quiet_end,
+                );
+                if !quiet && crate::social_digest::is_due(state.last_sent, now, self.digest.period_hours) {
+                    if let Err(e) = self.send_digest(now, state).await {
+                        tracing::warn!(error = %e, "social digest: not sent");
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }
+
+    /// Build and send one digest. The state (last-sent time and the stats it
+    /// showed) is saved only after both channels were handed to the pipeline.
+    pub async fn send_digest(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        mut state: crate::social_digest::DigestState,
+    ) -> Result<(), String> {
+        use crate::social_digest::{AccountDigest, Stats};
+        let Some(service) = self.comms.get().cloned() else {
+            return Err("conversations core not attached".into());
+        };
+        let period = self.digest.period_hours.max(1);
+        let since = now - chrono::Duration::hours(period as i64);
+        let history_from = now - chrono::Duration::hours(24);
+
+        let mut ids: Vec<&String> = self.accounts.keys().collect();
+        ids.sort();
+        // One account at a time would stack every slow provider's timeout:
+        // read all of them at once.
+        let previous = state.stats.clone();
+        let reads = ids.iter().map(|id| {
+            let id = (*id).clone();
+            let account = self.accounts[&id].clone();
+            let previous = previous.get(&id).cloned();
+            async move {
+                let records = self
+                    .queue
+                    .recent_for_account(&id, history_from)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let counts = crate::social_digest::count_records(&records, &id, since);
+                let (stats, stats_error) = if self.digest.skip_stats_for.contains(&id) {
+                    (None, Some("not collected: a read would spend the provider's request quota".to_string()))
+                } else {
+                    match tokio::time::timeout(
+                        Duration::from_secs(25),
+                        self.publisher.read(&account, ReadKind::AccountStatus, Value::Null),
+                    )
+                    .await
+                    {
+                        Ok(Ok(v)) => {
+                            let s = Stats::from_value(&v);
+                            if s.is_empty() { (None, None) } else { (Some(s), None) }
+                        }
+                        Ok(Err(e)) => (None, Some(e.to_string())),
+                        Err(_) => (None, Some("timed out after 25s".to_string())),
+                    }
+                };
+                let view = self
+                    .ledger
+                    .read()
+                    .await
+                    .budget_remaining(&account, PostClass::OrganicMaterial);
+                Ok::<AccountDigest, String>(AccountDigest {
+                    account_id: id,
+                    platform: account.platform.clone(),
+                    counts,
+                    previous,
+                    stats,
+                    stats_error,
+                    account_left: view.account_daily_remaining,
+                    class_left: view.class_daily_remaining,
+                    paused: view.paused,
+                })
+            }
+        });
+        let mut accounts = Vec::new();
+        for r in futures::future::join_all(reads).await {
+            accounts.push(r?);
+        }
+
+        let blocked = if self.digest.sentinel_audit_path.trim().is_empty() {
+            None
+        } else {
+            Some(read_sentinel_blocks(&self.digest.sentinel_audit_path, since))
+        };
+        let offset = self.digest.utc_offset_hours;
+
+        let mut sent = 0;
+        for (enabled, kind, title, body) in [
+            (
+                self.digest.whatsapp,
+                "digest.social.whatsapp",
+                "Social digest",
+                crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
+            ),
+            (
+                self.digest.slack,
+                "digest.social.slack",
+                "Social digest (limits and thresholds)",
+                crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
+            ),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let mut env = Envelope::new(Source::Core, kind);
+            env.severity = Severity::Info;
+            env.title = title.to_string();
+            env.body = body;
+            env.trust = Trust::CoreAuthored;
+            env.data_class = DataClass::Public;
+            service.emit(env).await;
+            sent += 1;
+        }
+        if sent == 0 {
+            return Err("both digest channels are disabled".into());
+        }
+        state.last_sent = Some(now);
+        for a in &accounts {
+            if let Some(s) = &a.stats {
+                state.stats.insert(a.account_id.clone(), s.clone());
+            }
+        }
+        state.save(&self.digest_state_path())?;
+        Ok(())
+    }
+
     /// Give the fabric a path into the conversations envelope pipeline so
     /// every publish outcome is announced on the routed channels. Called
     /// once by the API layer after the conversations core exists.
@@ -625,6 +819,7 @@ mod tests {
             paused: false,
             sentinel_url: String::new(),
             sentinel_key_ref: "SOCIAL_TEST_SENTINEL_KEY".into(),
+            digest: Default::default(),
         }
     }
 

@@ -52,6 +52,7 @@ pub mod rate_limiter;
 pub mod routes;
 pub mod server;
 pub mod session_auth;
+pub mod social_digest;
 pub mod social_fabric;
 pub mod stream_chunker;
 pub mod stream_dedup;
