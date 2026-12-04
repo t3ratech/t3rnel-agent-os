@@ -65,6 +65,20 @@ impl CredentialResolver for EnvCredentials {
     }
 }
 
+/// `scheduled_for` from a publish request: absent, null and an empty string all
+/// mean "publish now" (the gRPC contract has no optional string, so a caller
+/// with nothing to schedule sends ""); anything else must be RFC 3339.
+pub(crate) fn parse_scheduled_for(
+    v: Option<&Value>,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    match v.and_then(|v| v.as_str()).map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(s) => chrono::DateTime::parse_from_rfc3339(s)
+            .map(|t| Some(t.with_timezone(&chrono::Utc)))
+            .map_err(|e| format!("bad scheduled_for: {e}")),
+    }
+}
+
 /// Build the fabric. Returns `None` when `[social]` declares no accounts —
 /// the service then reports UNAVAILABLE rather than pretending to publish.
 pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc<SocialFabric>>> {
@@ -412,15 +426,7 @@ impl SocialPort for SocialFabric {
                 .and_then(|v| v.as_str())
                 .unwrap_or("organic_material"),
         )?;
-        let scheduled_for = req
-            .get("scheduled_for")
-            .and_then(|v| v.as_str())
-            .map(|s| {
-                chrono::DateTime::parse_from_rfc3339(s)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .map_err(|e| format!("bad scheduled_for: {e}"))
-            })
-            .transpose()?;
+        let scheduled_for = parse_scheduled_for(req.get("scheduled_for"))?;
         let request = PublishRequest {
             account,
             content_hash: req
@@ -856,5 +862,16 @@ mod sentinel_tests {
         let dir = tempfile::tempdir().unwrap();
         let err = build(&cfg, dir.path()).err().expect("must refuse");
         assert!(err.to_string().contains("sentinel_url"), "{err}");
+    }
+
+    #[test]
+    fn scheduled_for_treats_absent_null_and_empty_as_publish_now() {
+        assert_eq!(parse_scheduled_for(None), Ok(None));
+        assert_eq!(parse_scheduled_for(Some(&Value::Null)), Ok(None));
+        assert_eq!(parse_scheduled_for(Some(&json!(""))), Ok(None), "the plugin sends an empty string");
+        assert_eq!(parse_scheduled_for(Some(&json!("   "))), Ok(None));
+        let t = parse_scheduled_for(Some(&json!("2026-12-04T10:00:00+02:00"))).unwrap().unwrap();
+        assert_eq!(t.to_rfc3339(), "2026-12-04T08:00:00+00:00");
+        assert!(parse_scheduled_for(Some(&json!("tomorrow"))).unwrap_err().contains("bad scheduled_for"));
     }
 }
