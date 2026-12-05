@@ -237,7 +237,7 @@ mod tests {
             migrations: vec![],
             permissions_summary: vec![],
             entitlement_account: None,
-            files: Default::default(),
+            files_sha512: Default::default(),
             permissions: None,
         };
         fs::write(

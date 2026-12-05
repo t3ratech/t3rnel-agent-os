@@ -464,8 +464,14 @@ mod landlock {
         unsafe { libc::syscall(num, a, b, c) }
     }
 
-    fn syscall1(num: i64, a: usize) -> i64 {
-        unsafe { libc::syscall(num, a) }
+    /// Two-argument raw syscall. `landlock_restrict_self(fd, flags)` takes a
+    /// flags word that must be zero; a one-argument call leaves that register
+    /// holding whatever the optimizer left there. It happened to be zero in the
+    /// debug profile and was garbage (EINVAL) in release, so no plugin could
+    /// launch (ISSUE-642).
+    fn syscall2(num: i64, a: usize, b: usize) -> i64 {
+        // SAFETY: raw syscall with scalar args.
+        unsafe { libc::syscall(num, a, b) }
     }
 
     /// `libc::syscall` follows the libc convention: -1 with errno set on
@@ -542,7 +548,7 @@ mod landlock {
         })();
 
         // restrict_self consumes the ruleset; close on error paths too.
-        let rc = syscall1(LANDLOCK_RESTRICT_SELF, fd as usize);
+        let rc = syscall2(LANDLOCK_RESTRICT_SELF, fd as usize, 0); // flags must be 0
         unsafe { libc::close(fd as i32) };
         result?;
         if rc != 0 {
@@ -1561,5 +1567,22 @@ mod cgroup_tests {
         // separately by cgroup_scope_available.
         assert!(argv.is_some());
         let _ = avail;
+    }
+    /// Regression (ISSUE-642): `landlock_restrict_self` takes `(fd, flags)` and
+    /// the flags must be zero. It was called with one argument, so the flags
+    /// register held garbage in the release profile and every plugin launch
+    /// failed with EINVAL, while the debug profile happened to pass zero.
+    #[test]
+    fn restrict_self_is_called_with_explicit_zero_flags() {
+        let src = include_str!("plugin_sandbox.rs");
+        let compact: String = src.split_whitespace().collect();
+        assert!(
+            compact.contains(concat!("syscall2(LANDLOCK_RESTRICT", "_SELF,fdasusize,0)")),
+            "landlock_restrict_self must pass flags = 0 explicitly"
+        );
+        assert!(
+            !compact.contains(concat!("syscall1(LANDLOCK_RESTRICT", "_SELF")),
+            "a one-argument call leaves the flags register undefined"
+        );
     }
 }
