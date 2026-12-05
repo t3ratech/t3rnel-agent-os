@@ -42,7 +42,13 @@ pub enum EgressVerdict {
 pub trait EgressGate: Send + Sync {
     /// `content_type` is the sentinel's own vocabulary: `social_post` for
     /// organic posts, `publish` for promotional ones.
-    async fn check(&self, text: &str, content_type: &str, account_id: &str) -> EgressVerdict;
+    ///
+    /// `evidence` is the source the post is built from, or empty. The
+    /// sentinel's semantic reviewer refuses claims it cannot support and sees
+    /// only the post and this context, so without the source every specific
+    /// claim about a real repository or product was refused.
+    async fn check(&self, text: &str, content_type: &str, account_id: &str, evidence: &str)
+        -> EgressVerdict;
 }
 
 /// The sentinel content type for a post. A post that names one of our

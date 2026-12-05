@@ -625,6 +625,45 @@ fn publish_response(record: &DestinationRecord) -> Value {
     })
 }
 
+impl SocialFabric {
+    /// `social.act` kind `vet`: `{class, content_hash, content}` in, a verdict
+    /// out: `{"verdict": "allow" | "refuse" | "down", "findings": [...]}`.
+    /// Writes nothing and publishes nothing.
+    async fn vet(&self, account: SocialAccount, payload: &Value) -> Result<String, String> {
+        let content: PostContent = serde_json::from_value(
+            payload.get("content").cloned().unwrap_or(Value::Null),
+        )
+        .map_err(|e| format!("bad content: {e}"))?;
+        let class = parse_class(
+            payload
+                .get("class")
+                .and_then(|v| v.as_str())
+                .unwrap_or("organic_material"),
+        )?;
+        let request = PublishRequest {
+            account,
+            content_hash: payload
+                .get("content_hash")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            content,
+            class,
+            scheduled_for: None,
+        };
+        let verdict = self.publisher.vet(&request).await.map_err(|e| e.to_string())?;
+        Ok(vet_response(&verdict).to_string())
+    }
+}
+
+fn vet_response(verdict: &EgressVerdict) -> Value {
+    match verdict {
+        EgressVerdict::Allow => json!({"verdict": "allow", "findings": []}),
+        EgressVerdict::Refuse(f) => json!({"verdict": "refuse", "findings": f}),
+        EgressVerdict::Down(why) => json!({"verdict": "down", "findings": [why]}),
+    }
+}
+
 #[async_trait]
 impl SocialPort for SocialFabric {
     async fn publish(&self, request_json: &str) -> Result<String, String> {
@@ -697,11 +736,16 @@ impl SocialPort for SocialFabric {
                 .and_then(|v| v.as_str())
                 .ok_or("account_id required")?,
         )?;
+        let payload = req.get("payload").cloned().unwrap_or(Value::Null);
+        // `vet` is the fabric's own question, not a provider action: would this
+        // post pass the content checks and the sentinel if published now?
+        if req.get("kind").and_then(|v| v.as_str()) == Some("vet") {
+            return self.vet(account, &payload).await;
+        }
         let kind: ActKind = serde_json::from_value(
             req.get("kind").cloned().unwrap_or(Value::Null),
         )
         .map_err(|e| format!("bad act kind: {e}"))?;
-        let payload = req.get("payload").cloned().unwrap_or(Value::Null);
         let out = self
             .publisher
             .act(&account, kind, payload)
@@ -983,14 +1027,37 @@ pub(crate) fn verdict_from_response(status: u16, body: &[u8]) -> EgressVerdict {
     }
 }
 
+/// How much of the sentinel's `context` it reads.
+const SENTINEL_CONTEXT_CHARS: usize = 500;
+
+/// The sentinel's `context`: the account, plus the source the post is built
+/// from when there is one, so a claim the source states is a supported claim.
+/// Cut to the window the sentinel actually reads.
+fn sentinel_context(account_id: &str, evidence: &str) -> String {
+    let evidence = evidence.trim();
+    if evidence.is_empty() {
+        return account_id.to_string();
+    }
+    let ctx = format!(
+        "{account_id}. Source the post is based on (a claim it states is supported): {evidence}"
+    );
+    ctx.chars().take(SENTINEL_CONTEXT_CHARS).collect()
+}
+
 #[async_trait::async_trait]
 impl EgressGate for SentinelGate {
-    async fn check(&self, text: &str, content_type: &str, account_id: &str) -> EgressVerdict {
+    async fn check(
+        &self,
+        text: &str,
+        content_type: &str,
+        account_id: &str,
+        evidence: &str,
+    ) -> EgressVerdict {
         let body = serde_json::json!({
             "direction": "egress",
             "content_type": content_type,
             "text": text,
-            "context": account_id,
+            "context": sentinel_context(account_id, evidence),
             "caller": "t3rnel-social",
             "src_ip": "",
         });
@@ -1018,6 +1085,25 @@ mod sentinel_tests {
     use super::*;
 
     #[test]
+    fn a_vet_answer_names_its_verdict_and_findings() {
+        assert_eq!(vet_response(&EgressVerdict::Allow)["verdict"], "allow");
+        let r = vet_response(&EgressVerdict::Refuse(vec!["unsupported claim".into()]));
+        assert_eq!(r["verdict"], "refuse");
+        assert_eq!(r["findings"][0], "unsupported claim");
+        assert_eq!(vet_response(&EgressVerdict::Down("unreachable".into()))["verdict"], "down");
+    }
+
+    #[test]
+    fn the_source_reaches_the_sentinel_inside_the_window_it_reads() {
+        assert_eq!(sentinel_context("acct", ""), "acct", "no source, just the account");
+        let long = "owner/repo does X. ".repeat(60);
+        let ctx = sentinel_context("acct", &long);
+        assert!(ctx.starts_with("acct. Source the post is based on"));
+        assert!(ctx.contains("owner/repo does X."), "the claim's evidence must be in the context");
+        assert!(ctx.chars().count() <= SENTINEL_CONTEXT_CHARS, "the sentinel reads 500 characters");
+    }
+
+    #[test]
     fn allow_refuse_and_down_are_told_apart() {
         assert_eq!(verdict_from_response(200, br#"{"verdict":"allow"}"#), EgressVerdict::Allow);
         assert_eq!(
@@ -1037,7 +1123,7 @@ mod sentinel_tests {
     #[tokio::test]
     async fn unreachable_gate_is_down_never_allow() {
         let gate = SentinelGate::new("http://127.0.0.1:1", "k".into()).unwrap();
-        assert!(matches!(gate.check("hello", "social_post", "a1").await, EgressVerdict::Down(_)));
+        assert!(matches!(gate.check("hello", "social_post", "a1", "").await, EgressVerdict::Down(_)));
     }
 
     #[tokio::test]
@@ -1057,7 +1143,7 @@ mod sentinel_tests {
             req
         });
         let gate = SentinelGate::new(&format!("http://{addr}"), "the-key".into()).unwrap();
-        assert_eq!(gate.check("hello world", "publish", "acct").await, EgressVerdict::Allow);
+        assert_eq!(gate.check("hello world", "publish", "acct", "").await, EgressVerdict::Allow);
         let req = server.await.unwrap().to_lowercase();
         assert!(req.starts_with("post /v1/check"), "{req}");
         assert!(req.contains("x-sentinel-key: the-key"), "{req}");

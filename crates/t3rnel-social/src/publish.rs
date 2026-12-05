@@ -164,6 +164,42 @@ impl Publisher {
         self.deliver(&record.id, &request).await
     }
 
+    /// Judge a post exactly as `publish` will, without writing anything: the
+    /// static content checks, then the sentinel with the same content type and
+    /// source excerpt. A post that passes here is one `publish` will not refuse
+    /// for its content (the sentinel keeps verdicts by content, so asking again
+    /// returns the same answer). Used to vet a draft before the operator is
+    /// asked to approve it, so an Approve click cannot end in a refusal.
+    pub async fn vet(&self, request: &PublishRequest) -> SocialResult<EgressVerdict> {
+        match crate::gate::check_new_post(
+            &self.queue,
+            &request.account.id,
+            &request.content.text,
+            request.class,
+            &request.content_hash,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(SocialError::Refused(why)) => return Ok(EgressVerdict::Refuse(vec![why])),
+            Err(e) => return Err(e),
+        }
+        Ok(self
+            .gate
+            .check(
+                &request.content.text,
+                content_type_for(request.class, &request.content.text),
+                &request.account.id,
+                request
+                    .content
+                    .settings
+                    .get("evidence")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            )
+            .await)
+    }
+
     /// Deliver an existing queued record (scheduler path and retry path).
     pub async fn deliver(
         &self,
@@ -178,6 +214,12 @@ impl Publisher {
                 &request.content.text,
                 content_type_for(request.class, &request.content.text),
                 &request.account.id,
+                request
+                    .content
+                    .settings
+                    .get("evidence")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
             )
             .await
         {
@@ -601,7 +643,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl EgressGate for ScriptedGate {
-        async fn check(&self, _: &str, _: &str, _: &str) -> EgressVerdict {
+        async fn check(&self, _: &str, _: &str, _: &str, _: &str) -> EgressVerdict {
             self.0.lock().unwrap().clone()
         }
     }
@@ -765,5 +807,22 @@ mod tests {
         assert_ne!(rec.state, DestinationState::Failed, "an unjudged post must be retried, not failed");
         assert!(rec.last_error.as_deref().unwrap_or("").contains("sentinel gate down"));
         assert_eq!(calls.load(Ordering::SeqCst), 0, "text went out without the gate's verdict");
+    }
+    #[tokio::test]
+    async fn vet_mirrors_the_sentinel_and_writes_and_sends_nothing() {
+        for (verdict, expect_allow) in [
+            (EgressVerdict::Allow, true),
+            (EgressVerdict::Refuse(vec!["unsupported claim".into()]), false),
+            (EgressVerdict::Down("unreachable".into()), false),
+        ] {
+            let (pub_, _r, q, calls) = harness_with_gate(verdict.clone());
+            registered(&pub_).await;
+            let got = pub_.vet(&request()).await.unwrap();
+            assert_eq!(got == EgressVerdict::Allow, expect_allow, "{got:?}");
+            assert_eq!(got, verdict, "vet returns the sentinel's own answer");
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "vetting must not publish");
+            let since = chrono::Utc::now() - chrono::Duration::days(1);
+            assert!(q.recent_for_account("a1", since).await.unwrap().is_empty(), "vetting must not write a record");
+        }
     }
 }

@@ -180,6 +180,20 @@ mod tests {
         assert_eq!(err.host, "test-host");
     }
 
+    /// Regression: a restarted daemon started inside the old one's 90-second
+    /// window, was refused the lease, never attached Slack and never retried,
+    /// so approval buttons did nothing. A graceful stop now releases the row.
+    #[test]
+    fn a_released_lease_lets_the_next_daemon_attach_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = lease(&dir, "inst-a");
+        a.try_acquire().unwrap();
+        let b = lease(&dir, "inst-b");
+        assert!(b.try_acquire().is_err(), "while a holds it, b is refused");
+        a.release();
+        assert!(b.try_acquire().is_ok(), "once a lets go, b attaches without waiting out the TTL");
+    }
+
     #[test]
     fn same_instance_reacquires() {
         let dir = tempfile::tempdir().unwrap();

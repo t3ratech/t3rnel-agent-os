@@ -1776,6 +1776,8 @@ pub async fn run_daemon(
             if let Some(ref mut b) = *state.bridge_manager.lock().await {
                 b.stop().await;
             }
+            // Hand the comms lease back so the next daemon can attach Slack at once.
+            channel_bridge::release_comms_lease(&kernel);
             Ok(())
         },
     )

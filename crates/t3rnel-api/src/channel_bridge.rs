@@ -1205,6 +1205,22 @@ fn acquire_comms_lease(kernel: &Arc<t3rnel_kernel::T3rnelKernel>) -> Result<(), 
     })
 }
 
+/// Give the comms lease back on a graceful stop. Without this the row stays
+/// "held" for [`t3rnel_conversations::LEASE_TTL`] after every restart, and a
+/// daemon that starts inside that window refuses to attach Slack and never
+/// tries again, so approval buttons show a warning and nothing is decided.
+pub fn release_comms_lease(kernel: &Arc<t3rnel_kernel::T3rnelKernel>) {
+    let home = kernel.config.home_dir.clone();
+    if let Some(lease) = COMM_LEASES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&home).cloned())
+    {
+        lease.release();
+    }
+}
+
 /// Returns `Some(BridgeManager)` if any channels were configured and started,
 /// or `None` if no channels are configured.
 pub async fn start_channel_bridge(kernel: Arc<T3rnelKernel>) -> Option<BridgeManager> {
