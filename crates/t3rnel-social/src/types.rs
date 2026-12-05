@@ -91,6 +91,10 @@ pub enum ReadKind {
     PostStatus,
     /// Scheduled queue contents for the account.
     QueueStatus,
+    /// The account's own recent posts with their text, time and engagement
+    /// counts, where the platform exposes them (Moltbook does). Feeds the
+    /// digest's per-source-tag results.
+    RecentPosts,
 }
 
 /// What an act request does. Closed vocabulary; anything not listed is not

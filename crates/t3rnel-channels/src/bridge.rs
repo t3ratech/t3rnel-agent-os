@@ -451,6 +451,13 @@ impl BridgeManager {
         }
     }
 
+    /// Alive means at least one adapter task is still running. An adapter whose
+    /// stream ended (a dropped socket it could not re-open) leaves a finished
+    /// task behind, and a manager with no tasks at all has nothing attached.
+    pub fn is_healthy(&self) -> bool {
+        !self.tasks.is_empty() && self.tasks.iter().all(|t| !t.is_finished())
+    }
+
     /// Return a reference to the underlying agent router.
     pub fn router(&self) -> &Arc<AgentRouter> {
         &self.router

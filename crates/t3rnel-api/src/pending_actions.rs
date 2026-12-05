@@ -137,6 +137,26 @@ fn fire_delivery_hook(item: &PendingAction) {
     }
 }
 
+/// Hook fired when an ask is closed by anything other than a Slack click (an
+/// API or CLI decision, an expiry), so the card that is still showing buttons
+/// can be turned into a receipt. A card whose ask is closed elsewhere must never
+/// keep live buttons: clicking one looks like a bug to the operator.
+pub type ResolutionHook = std::sync::Arc<dyn Fn(PendingAction) + Send + Sync>;
+static RESOLUTION_HOOK: std::sync::RwLock<Option<ResolutionHook>> = std::sync::RwLock::new(None);
+
+pub fn set_resolution_hook(hook: Option<ResolutionHook>) {
+    *RESOLUTION_HOOK.write().unwrap() = hook;
+}
+
+fn fire_resolution_hook(item: &PendingAction) {
+    if item.kind != PendingKind::Approval {
+        return;
+    }
+    if let Some(hook) = RESOLUTION_HOOK.read().unwrap().clone() {
+        hook(item.clone());
+    }
+}
+
 /// Bind the store to `home`: load what is saved there and keep saving there. The first binding
 /// wins; later calls (a second kernel in the same process) leave it where it is.
 pub fn bind_home(home: &std::path::Path) {
@@ -170,6 +190,7 @@ impl PendingStore {
             if item.state == PendingState::Pending && item.expires_at.is_some_and(|e| e <= now) {
                 item.state = PendingState::Expired;
                 changed = true;
+                fire_resolution_hook(item);
             }
         }
         changed
@@ -498,7 +519,9 @@ pub fn resolve_pending(
             ))
         }
     };
-    STORE.lock().unwrap().resolve(id, state, note, via)
+    let resolved = STORE.lock().unwrap().resolve(id, state, note, via)?;
+    fire_resolution_hook(&resolved);
+    Ok(resolved)
 }
 
 pub fn snooze_pending(id: &str, secs: i64) -> Result<PendingAction, String> {

@@ -92,6 +92,202 @@ pub fn count_records(records: &[DestinationRecord], account_id: &str, since: Dat
     c
 }
 
+// ---------------------------------------------------------------------------
+// Results by source tag
+// ---------------------------------------------------------------------------
+
+/// The hashtags the system itself puts at the end of every post to say where
+/// the post came from: (full name, short code). The full name is what is
+/// printed (so it is also a real, searchable hashtag); the code is what the
+/// planner keeps on its queue item.
+pub const SOURCE_TAGS: &[(&str, &str)] = &[
+    ("HackerNews", "HN"),
+    ("GitHub", "GH"),
+    ("Instagram", "IG"),
+    ("TechNews", "NW"),
+    ("StartupIdeas", "BI"),
+    ("MarketResearch", "MR"),
+    ("Opinion", "OP"),
+    ("T3rnel", "AD"),
+];
+
+/// The full tag name for a short code (`"HN"` -> `"HackerNews"`) or for a name
+/// already in full, matched without regard to case.
+pub fn tag_name(code_or_name: &str) -> Option<&'static str> {
+    SOURCE_TAGS
+        .iter()
+        .find(|(n, c)| n.eq_ignore_ascii_case(code_or_name) || c.eq_ignore_ascii_case(code_or_name))
+        .map(|(n, _)| *n)
+}
+
+/// The source tag a post ends with: its last word, when that is one of ours.
+/// Hashtags earlier in the post are the writer's topic tags, not the source.
+pub fn source_tag_of(text: &str) -> Option<&'static str> {
+    let last = text.split_whitespace().last()?;
+    let tag = last.strip_prefix('#')?.trim_end_matches(|c: char| !c.is_alphanumeric());
+    tag_name(tag)
+}
+
+/// One published post, reduced to what the tally needs. Engagement is `None`
+/// where the platform's provider does not report it: unknown, never zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaggedPost {
+    pub tag: Option<&'static str>,
+    pub at: DateTime<Utc>,
+    pub comments: Option<u64>,
+    pub upvotes: Option<u64>,
+}
+
+/// One tag's results for one account.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TagRow {
+    pub tag: String,
+    /// Posts in the digest window.
+    pub recent: u32,
+    /// Posts in everything the tally looked at (the history window).
+    pub total: u32,
+    pub comments: u64,
+    pub upvotes: u64,
+    /// Posts of this tag whose engagement is known.
+    pub measured: u32,
+}
+
+impl TagRow {
+    pub fn avg_comments(&self) -> Option<f64> {
+        (self.measured > 0).then(|| self.comments as f64 / self.measured as f64)
+    }
+    pub fn avg_upvotes(&self) -> Option<f64> {
+        (self.measured > 0).then(|| self.upvotes as f64 / self.measured as f64)
+    }
+}
+
+/// Group `posts` by source tag, most-posted first. Posts with no source tag
+/// are returned as a separate count, not hidden.
+pub fn tag_rows(posts: &[TaggedPost], since: DateTime<Utc>) -> (Vec<TagRow>, u32) {
+    let mut by: BTreeMap<&'static str, TagRow> = BTreeMap::new();
+    let mut untagged = 0;
+    for p in posts {
+        let Some(tag) = p.tag else {
+            if p.at >= since {
+                untagged += 1;
+            }
+            continue;
+        };
+        let row = by.entry(tag).or_insert_with(|| TagRow {
+            tag: tag.to_string(),
+            ..TagRow::default()
+        });
+        row.total += 1;
+        if p.at >= since {
+            row.recent += 1;
+        }
+        if p.comments.is_some() || p.upvotes.is_some() {
+            row.measured += 1;
+            row.comments += p.comments.unwrap_or(0);
+            row.upvotes += p.upvotes.unwrap_or(0);
+        }
+    }
+    let mut rows: Vec<TagRow> = by.into_values().collect();
+    rows.sort_by(|a, b| b.total.cmp(&a.total).then(a.tag.cmp(&b.tag)));
+    (rows, untagged)
+}
+
+/// The published posts of `account_id` among `records`, tagged from the post's
+/// own `settings.source_tag` (the planner's code) when present, else from the
+/// hashtag the text ends with. No engagement: these providers do not report it.
+pub fn posts_from_records(records: &[DestinationRecord], account_id: &str) -> Vec<TaggedPost> {
+    records
+        .iter()
+        .filter(|r| r.account_id == account_id && r.state == DestinationState::Published)
+        .map(|r| {
+            let content = r.content_json.as_ref();
+            let by_code = content
+                .and_then(|c| c.get("settings"))
+                .and_then(|s| s.get("source_tag"))
+                .and_then(Value::as_str)
+                .and_then(tag_name);
+            let by_text = content
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .and_then(source_tag_of);
+            TaggedPost {
+                tag: by_code.or(by_text),
+                at: r.updated_at,
+                comments: None,
+                upvotes: None,
+            }
+        })
+        .collect()
+}
+
+/// Posts from a provider's `recent_posts` answer (`{"posts": [{text, created_at,
+/// comments, upvotes}]}`), tagged from the hashtag each text ends with.
+pub fn posts_from_recent(v: &Value) -> Vec<TaggedPost> {
+    v.get("posts")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|p| {
+            let at = p
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())?
+                .with_timezone(&Utc);
+            Some(TaggedPost {
+                tag: p.get("text").and_then(Value::as_str).and_then(source_tag_of),
+                at,
+                comments: p.get("comments").and_then(Value::as_u64),
+                upvotes: p.get("upvotes").and_then(Value::as_u64),
+            })
+        })
+        .collect()
+}
+
+/// One account's tag results, ready to print.
+#[derive(Debug, Clone)]
+pub struct AccountTags {
+    pub account_id: String,
+    pub platform: String,
+    pub rows: Vec<TagRow>,
+    pub untagged_recent: u32,
+    /// Why engagement is missing for this account, when it is.
+    pub engagement_note: Option<String>,
+}
+
+/// The "Content by source" block. Accounts with nothing tagged are left out.
+pub fn render_tags(accounts: &[AccountTags], history_days: i64) -> String {
+    let shown: Vec<&AccountTags> = accounts.iter().filter(|a| !a.rows.is_empty()).collect();
+    if shown.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("🏷 *Content by source* (this period · last {history_days} days)\n");
+    let mut any_unmeasured = false;
+    for a in shown {
+        out.push_str(&format!("{} *{}*\n", platform_emoji(&a.platform), a.account_id));
+        for r in &a.rows {
+            let eng = match (r.avg_comments(), r.avg_upvotes()) {
+                (Some(c), Some(u)) => format!(" · 💬 {c:.1} ▲ {u:.1} per post"),
+                _ => {
+                    any_unmeasured = true;
+                    String::new()
+                }
+            };
+            out.push_str(&format!(
+                "  #{} · {} now · {} in {}d{}\n",
+                r.tag, r.recent, r.total, history_days, eng
+            ));
+        }
+        if a.untagged_recent > 0 {
+            out.push_str(&format!("  (untagged · {} now)\n", a.untagged_recent));
+        }
+    }
+    if any_unmeasured {
+        out.push_str("  engagement shows only where the platform reports it (Moltbook today)\n");
+    }
+    out
+}
+
 /// Moltbook first, then X, Instagram, Facebook, LinkedIn, then everything else
 /// alphabetically by platform and account.
 pub fn display_rank(platform: &str) -> usize {
@@ -242,6 +438,22 @@ pub fn render_limits(limits: &[LimitUsage]) -> String {
 
 /// Put the limits block before the sentinel/stall footer so a stall warning
 /// stays the last thing in the message.
+/// Add `tags` (the rendered source-tag block) before the API-limits block, or at
+/// the end when there is none. Empty `tags` changes nothing.
+pub fn insert_tags(body: String, tags: &str) -> String {
+    if tags.is_empty() {
+        return body;
+    }
+    let at = ["\n🔌", "\n🛡 Sentinel blocked", "\n⚠ No posts"]
+        .iter()
+        .filter_map(|m| body.find(m))
+        .min();
+    match at {
+        Some(i) => format!("{}\n{}{}", &body[..i], tags, &body[i..]),
+        None => format!("{}\n{}", body.trim_end(), tags),
+    }
+}
+
 pub fn insert_limits(body: String, limits: &str) -> String {
     if limits.is_empty() {
         return body;
@@ -548,6 +760,101 @@ mod tests {
     use super::*;
     use serde_json::json;
     use t3rnel_social::types::PostClass;
+
+    #[test]
+    fn a_post_is_tagged_by_the_last_hashtag_only_when_it_is_one_of_ours() {
+        assert_eq!(source_tag_of("Try it. #Claude #GitHub"), Some("GitHub"));
+        assert_eq!(source_tag_of("Try it. #GitHub #Claude"), None, "a topic tag at the end is not a source");
+        assert_eq!(source_tag_of("What do you think? #HackerNews"), Some("HackerNews"));
+        assert_eq!(source_tag_of("#opinion"), Some("Opinion"), "case does not matter");
+        assert_eq!(source_tag_of("no tags here"), None);
+        assert_eq!(source_tag_of("ends with a link https://x.co/#GitHub"), None);
+        assert_eq!(tag_name("HN"), Some("HackerNews"));
+        assert_eq!(tag_name("ad"), Some("T3rnel"));
+        assert_eq!(tag_name("zz"), None);
+    }
+
+    #[test]
+    fn the_tally_counts_each_source_for_the_window_and_the_history_with_engagement_where_known() {
+        let since = t("2026-12-05T10:00:00Z");
+        let post = |tag: Option<&'static str>, at: &str, c: Option<u64>, u: Option<u64>| TaggedPost {
+            tag,
+            at: t(at),
+            comments: c,
+            upvotes: u,
+        };
+        let posts = vec![
+            post(Some("Opinion"), "2026-12-05T11:00:00Z", Some(8), Some(4)),
+            post(Some("Opinion"), "2026-12-01T11:00:00Z", Some(10), Some(2)),
+            post(Some("GitHub"), "2026-12-05T11:30:00Z", Some(2), Some(1)),
+            post(Some("HackerNews"), "2026-12-02T11:30:00Z", None, None),
+            post(None, "2026-12-05T11:45:00Z", None, None),
+        ];
+        let (rows, untagged) = tag_rows(&posts, since);
+        assert_eq!(untagged, 1);
+        let op = rows.iter().find(|r| r.tag == "Opinion").unwrap();
+        assert_eq!((op.recent, op.total, op.measured), (1, 2, 2));
+        assert_eq!(op.avg_comments(), Some(9.0));
+        let hn = rows.iter().find(|r| r.tag == "HackerNews").unwrap();
+        assert_eq!((hn.recent, hn.total), (0, 1));
+        assert_eq!(hn.avg_comments(), None, "unknown engagement is not zero");
+        assert_eq!(rows[0].tag, "Opinion", "most-posted first");
+    }
+
+    #[test]
+    fn the_block_prints_counts_and_only_claims_engagement_it_has() {
+        let acct = |id: &str, platform: &str, rows: Vec<TagRow>| AccountTags {
+            account_id: id.into(),
+            platform: platform.into(),
+            rows,
+            untagged_recent: 0,
+            engagement_note: None,
+        };
+        let with = TagRow { tag: "Opinion".into(), recent: 2, total: 40, comments: 80, upvotes: 40, measured: 10 };
+        let without = TagRow { tag: "GitHub".into(), recent: 1, total: 5, ..TagRow::default() };
+        let out = render_tags(
+            &[acct("moltbook_main", "moltbook", vec![with]), acct("x_t3ratech", "x", vec![without]), acct("empty", "linkedin", vec![])],
+            30,
+        );
+        assert!(out.contains("#Opinion · 2 now · 40 in 30d · 💬 8.0 ▲ 4.0 per post"), "{out}");
+        assert!(out.contains("#GitHub · 1 now · 5 in 30d\n"), "no engagement figure for a provider that reports none: {out}");
+        assert!(!out.contains("empty"), "an account with nothing tagged is left out");
+        assert!(out.contains("engagement shows only where the platform reports it"), "{out}");
+        assert_eq!(render_tags(&[], 30), "");
+    }
+
+    #[test]
+    fn moltbook_posts_and_fabric_records_both_become_tagged_posts() {
+        let v = json!({"posts": [
+            {"text": "What breaks first? #Opinion", "created_at": "2026-12-05T11:00:00.000Z", "comments": 3, "upvotes": 2},
+            {"text": "no tag", "created_at": "2026-12-05T12:00:00.000Z", "comments": 0, "upvotes": 0},
+            {"text": "bad time", "created_at": "garbage", "comments": 1, "upvotes": 1}
+        ]});
+        let p = posts_from_recent(&v);
+        assert_eq!(p.len(), 2, "a post with an unreadable time is skipped");
+        assert_eq!(p[0].tag, Some("Opinion"));
+        assert_eq!((p[0].comments, p[0].upvotes), (Some(3), Some(2)));
+        assert_eq!(p[1].tag, None);
+
+        let mut r = rec("x_t3ratech", DestinationState::Published, "2026-12-05T11:00:00Z", None, None);
+        r.content_json = Some(json!({"text": "a post #GitHub", "settings": {"source_tag": "HN"}}));
+        let mut r2 = rec("x_t3ratech", DestinationState::Published, "2026-12-05T12:00:00Z", None, None);
+        r2.content_json = Some(json!({"text": "a post #StartupIdeas"}));
+        let mut failed = rec("x_t3ratech", DestinationState::Failed, "2026-12-05T13:00:00Z", Some("e"), None);
+        failed.content_json = Some(json!({"text": "x #GitHub"}));
+        let posts = posts_from_records(&[r, r2, failed], "x_t3ratech");
+        assert_eq!(posts.len(), 2, "only published posts count");
+        assert_eq!(posts[0].tag, Some("HackerNews"), "the planner's code wins over the text");
+        assert_eq!(posts[1].tag, Some("StartupIdeas"));
+    }
+
+    #[test]
+    fn the_tag_block_sits_before_the_api_limits() {
+        let body = "header\n\n🔌 *API limits*\n  x\n\n🛡 Sentinel blocked: 1\n".to_string();
+        let out = insert_tags(body.clone(), "🏷 *Content by source*\n");
+        assert!(out.find("🏷").unwrap() < out.find("🔌").unwrap(), "{out}");
+        assert_eq!(insert_tags(body.clone(), ""), body);
+    }
 
     fn t(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)

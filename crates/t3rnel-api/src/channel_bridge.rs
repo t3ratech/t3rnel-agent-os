@@ -1221,22 +1221,9 @@ pub fn release_comms_lease(kernel: &Arc<t3rnel_kernel::T3rnelKernel>) {
     }
 }
 
-/// Returns `Some(BridgeManager)` if any channels were configured and started,
-/// or `None` if no channels are configured.
-pub async fn start_channel_bridge(kernel: Arc<T3rnelKernel>) -> Option<BridgeManager> {
-    let channels = kernel.config.channels.clone();
-    let (bridge, _names) = start_channel_bridge_with_config(kernel, &channels).await;
-    bridge
-}
-
-/// Start channels from an explicit `ChannelsConfig` (used by hot-reload).
-///
-/// Returns `(Option<BridgeManager>, Vec<started_channel_names>)`.
-pub async fn start_channel_bridge_with_config(
-    kernel: Arc<T3rnelKernel>,
-    config: &t3rnel_types::config::ChannelsConfig,
-) -> (Option<BridgeManager>, Vec<String>) {
-    let has_any = config.telegram.is_some()
+/// True when any chat channel is configured.
+pub fn channels_configured(config: &t3rnel_types::config::ChannelsConfig) -> bool {
+    config.telegram.is_some()
         || config.discord.is_some()
         || config.slack.is_some()
         || config.whatsapp.is_some()
@@ -1279,7 +1266,25 @@ pub async fn start_channel_bridge_with_config(
         || config.ntfy.is_some()
         || config.gotify.is_some()
         || config.webhook.is_some()
-        || config.linkedin.is_some();
+        || config.linkedin.is_some()
+}
+
+/// Returns `Some(BridgeManager)` if any channels were configured and started,
+/// or `None` if no channels are configured.
+pub async fn start_channel_bridge(kernel: Arc<T3rnelKernel>) -> Option<BridgeManager> {
+    let channels = kernel.config.channels.clone();
+    let (bridge, _names) = start_channel_bridge_with_config(kernel, &channels).await;
+    bridge
+}
+
+/// Start channels from an explicit `ChannelsConfig` (used by hot-reload).
+///
+/// Returns `(Option<BridgeManager>, Vec<started_channel_names>)`.
+pub async fn start_channel_bridge_with_config(
+    kernel: Arc<T3rnelKernel>,
+    config: &t3rnel_types::config::ChannelsConfig,
+) -> (Option<BridgeManager>, Vec<String>) {
+    let has_any = channels_configured(config);
 
     if !has_any {
         return (None, Vec::new());
@@ -1360,6 +1365,7 @@ pub async fn start_channel_bridge_with_config(
                     crate::approvals_surface::spawn_interactive_handler(kernel.clone(), rx);
                 }
                 crate::approvals_surface::install_delivery_hook(kernel.clone());
+                crate::approvals_surface::install_resolution_hook();
                 // default_role resolves a stable role key ("orchestrator") to
                 // the agent's display name; default_agent remains the legacy
                 // name-based path.
@@ -2024,6 +2030,95 @@ pub async fn start_channel_bridge_with_config(
         (Some(manager), started_names)
     }
 }
+
+/// Keep the channel bridge (and so Slack, the approval surface) alive without a
+/// person. Every `BRIDGE_CHECK` it asks: are chat channels configured, and is
+/// the bridge running with at least one live adapter task? If not (the comms
+/// lease was still held by a previous process at boot, an adapter's stream
+/// ended, a network outage killed the socket) it rebuilds the bridge, backing
+/// off up to `BRIDGE_BACKOFF_MAX` while it keeps failing, and never gives up.
+/// When the bridge is healthy it also re-delivers any approval ask that was
+/// raised while Slack was away. This replaces "restart the daemon and hope".
+pub fn spawn_bridge_supervisor(state: Arc<crate::routes::AppState>) {
+    tokio::spawn(async move {
+        let mut delay = BRIDGE_CHECK;
+        loop {
+            tokio::time::sleep(delay).await;
+            let configured = channels_configured(&*state.channels_config.read().await);
+            if !configured {
+                delay = BRIDGE_CHECK;
+                continue;
+            }
+            let running = state
+                .bridge_manager
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|b| b.is_healthy());
+            // A bridge with WhatsApp up and Slack missing is not healthy: Slack is
+            // where approvals are answered. Slack counts as missing only when it is
+            // configured with tokens that resolve, so a permanently absent token
+            // does not restart the other channels every two minutes.
+            let slack_expected = {
+                let cfg = state.channels_config.read().await;
+                cfg.slack.as_ref().is_some_and(|sl| {
+                    read_token(&state.kernel, &sl.app_token_env, "Slack (app)").is_some()
+                        && read_token(&state.kernel, &sl.bot_token_env, "Slack (bot)").is_some()
+                })
+            };
+            let healthy = bridge_complete(
+                running,
+                slack_expected,
+                state.kernel.channel_adapters.contains_key("slack"),
+            );
+            if healthy {
+                delay = BRIDGE_CHECK;
+                let n = crate::approvals_surface::redeliver_unshown(&state.kernel).await;
+                if n > 0 {
+                    info!(delivered = n, "re-delivered approval asks that were raised while Slack was away");
+                }
+                continue;
+            }
+            warn!("channel bridge is not running; rebuilding it");
+            match reload_channels_from_disk(&state).await {
+                Ok(started) if !started.is_empty() => {
+                    info!(channels = ?started, "channel bridge recovered");
+                    delay = BRIDGE_CHECK;
+                }
+                other => {
+                    delay = (delay * 2).min(BRIDGE_BACKOFF_MAX);
+                    warn!(?other, retry_in_secs = delay.as_secs(), "channel bridge rebuild did not start any channel");
+                }
+            }
+        }
+    });
+}
+
+/// The bridge is complete when an adapter is running and, if Slack is expected
+/// (configured with tokens that resolve), the Slack adapter is attached. A failed
+/// Slack start removes it from the kernel's adapter map, so absence means
+/// "configured but not attached" and the supervisor rebuilds.
+fn bridge_complete(running: bool, slack_expected: bool, slack_attached: bool) -> bool {
+    running && (!slack_expected || slack_attached)
+}
+
+#[cfg(test)]
+mod supervisor_tests {
+    use super::bridge_complete;
+
+    #[test]
+    fn whatsapp_up_and_slack_missing_is_not_healthy() {
+        assert!(!bridge_complete(true, true, false), "approvals live in Slack");
+        assert!(bridge_complete(true, true, true));
+        assert!(bridge_complete(true, false, false), "no Slack tokens: leave the other channels alone");
+        assert!(!bridge_complete(false, false, false), "nothing running is never healthy");
+    }
+}
+
+/// How often the supervisor looks at the bridge.
+const BRIDGE_CHECK: std::time::Duration = std::time::Duration::from_secs(20);
+/// The longest it waits between rebuild attempts.
+const BRIDGE_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Reload channels from disk config — stops old bridge, starts new one.
 ///

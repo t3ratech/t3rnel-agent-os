@@ -1589,6 +1589,8 @@ pub async fn run_daemon(
     }
 
     let (app, state) = build_router(kernel.clone(), addr).await;
+    // Self-healing chat bridge: retries the lease and the connection forever.
+    channel_bridge::spawn_bridge_supervisor(state.clone());
 
     // Start gRPC server on the port after the HTTP API port.
     let grpc_port = addr.port() + 1;

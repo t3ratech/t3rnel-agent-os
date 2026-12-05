@@ -303,8 +303,94 @@ pub async fn handle_interactive(ev: InteractiveEvent, kernel: &T3rnelKernel) {
                 format!("refused: {e}"),
             );
             debug!("approval {id} resolve refused: {e}");
+            // A click on an ask that is already closed (decided elsewhere, expired,
+            // withdrawn): show its true state on the card instead of leaving a
+            // live-looking button that silently does nothing.
+            if let (Some(ts), Some(item)) = (ev.message_ts.as_deref(), pending_actions::get_pending(&id)) {
+                if item.state != pending_actions::PendingState::Pending {
+                    close_card(&item, &ev.channel_id, ts).await;
+                }
+            }
         }
     }
+}
+
+/// The one-line receipt a closed ask's card is turned into.
+pub fn receipt_text(item: &PendingAction) -> String {
+    use crate::pending_actions::PendingState as S;
+    let verdict = match item.state {
+        S::Approved => "✅ Approved",
+        S::Rejected => "❌ Rejected",
+        S::Expired => "⌛ Expired",
+        S::Cancelled => "🚫 Cancelled",
+        S::Pending => "⏳ Still waiting",
+    };
+    let by = match item.decided_by.as_deref() {
+        Some(b) if b.starts_with("slack:") => format!(" by <@{}>", &b["slack:".len()..]),
+        Some(b) => format!(" by {b}"),
+        None => String::new(),
+    };
+    let at = item
+        .decided_at
+        .map(|t| format!(" at {}", t.format("%Y-%m-%d %H:%M UTC")))
+        .unwrap_or_default();
+    let note = item
+        .decision_note
+        .as_deref()
+        .filter(|n| !n.is_empty())
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    format!("{verdict}{by}{at}{note} — ask {} is closed.", item.id)
+}
+
+/// Turn the Slack card of a closed ask into a receipt (buttons removed).
+/// `reference` is `slack:<channel_id>:<ts>`.
+async fn close_card(item: &PendingAction, channel_id: &str, ts: &str) {
+    if let Some(adapter) = slack_adapter() {
+        if let Err(e) = adapter.update_message(channel_id, ts, &receipt_text(item)).await {
+            warn!("approval {}: receipt update failed: {e}", item.id);
+        }
+    }
+}
+
+/// Install the resolution hook: an ask closed through the API, the CLI or by
+/// expiry has its Slack card turned into a receipt, so a stale card cannot be
+/// clicked. Slack-click decisions update their own card and are skipped here.
+pub fn install_resolution_hook() {
+    pending_actions::set_resolution_hook(Some(std::sync::Arc::new(move |item: PendingAction| {
+        if item.decided_by.as_deref().is_some_and(|b| b.starts_with("slack:")) {
+            return;
+        }
+        let Some(reference) = item.shown_message_ref.clone() else { return };
+        let parts: Vec<String> = reference.splitn(3, ':').map(str::to_string).collect();
+        if parts.len() != 3 {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                close_card(&item, &parts[1], &parts[2]).await;
+            });
+        }
+    })));
+}
+
+/// Re-deliver every pending approval that was never shown (Slack was down when
+/// it was raised). Returns how many were delivered. Safe to call repeatedly:
+/// an ask that has been shown carries its message reference and is skipped.
+pub async fn redeliver_unshown(kernel: &T3rnelKernel) -> usize {
+    if slack_adapter().is_none() {
+        return 0;
+    }
+    let mut n = 0;
+    for item in pending_actions::list_pending() {
+        if item.kind == PendingKind::Approval && item.shown_message_ref.is_none() {
+            maybe_deliver(&item, kernel).await;
+            if pending_actions::get_pending(&item.id).is_some_and(|i| i.shown_message_ref.is_some()) {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 /// Install the pending-actions delivery hook so every new `Approval` ask is
@@ -332,6 +418,43 @@ pub fn spawn_interactive_handler(kernel: Arc<T3rnelKernel>, mut rx: tokio::sync:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_closed_asks_card_says_what_happened_and_who_did_it() {
+        use crate::pending_actions::PendingState as S;
+        let mut item = PendingAction {
+            id: "P-9".into(),
+            kind: PendingKind::Approval,
+            summary: "s".into(),
+            detail_ref: None,
+            agent: None,
+            callback: None,
+            risk: None,
+            created_at: chrono::Utc::now(),
+            expires_at: None,
+            state: S::Rejected,
+            decision_note: Some("superseded".into()),
+            decided_by: Some("api".into()),
+            decided_at: None,
+            wa_message_id: None,
+            action_hash: None,
+            requested_by: None,
+            bound_principal: None,
+            surface: None,
+            shown_message_ref: None,
+            policy_snapshot_hash: None,
+        };
+        let r = receipt_text(&item);
+        assert!(r.starts_with("❌ Rejected by api"), "{r}");
+        assert!(r.contains("(superseded)") && r.ends_with("ask P-9 is closed."), "{r}");
+        item.state = S::Expired;
+        item.decided_by = None;
+        item.decision_note = None;
+        assert!(receipt_text(&item).starts_with("⌛ Expired —"), "{}", receipt_text(&item));
+        item.state = S::Approved;
+        item.decided_by = Some("slack:U123".into());
+        assert!(receipt_text(&item).contains("by <@U123>"));
+    }
+
     #[test]
     fn a_long_post_is_shown_whole_across_several_blocks() {
         let post = format!("Publish to social:linkedin:x: {}", "Line of the post.\n".repeat(400));

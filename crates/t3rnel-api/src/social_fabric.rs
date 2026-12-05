@@ -289,12 +289,41 @@ impl SocialFabric {
                         Err(_) => (None, Some("timed out after 25s".to_string())),
                     }
                 };
+                // Results by source tag. Moltbook is read from the platform itself
+                // (it also carries comments and upvotes, and covers posts made by
+                // either plugin); everything else comes from the fabric's own
+                // published records, which carry no engagement.
+                let (tag_posts, engagement_note) = if account.platform == "moltbook" {
+                    match tokio::time::timeout(
+                        Duration::from_secs(40),
+                        self.publisher.read(&account, ReadKind::RecentPosts, json!({"limit": 300})),
+                    )
+                    .await
+                    {
+                        Ok(Ok(v)) => (crate::social_digest::posts_from_recent(&v), None),
+                        Ok(Err(e)) => (Vec::new(), Some(format!("posts not readable: {e}"))),
+                        Err(_) => (Vec::new(), Some("posts read timed out".to_string())),
+                    }
+                } else {
+                    (
+                        crate::social_digest::posts_from_records(&records, &id),
+                        Some("this platform's provider reports no engagement".to_string()),
+                    )
+                };
+                let (tag_rows, untagged_recent) = crate::social_digest::tag_rows(&tag_posts, since);
+                let tags = crate::social_digest::AccountTags {
+                    account_id: id.clone(),
+                    platform: account.platform.clone(),
+                    rows: tag_rows,
+                    untagged_recent,
+                    engagement_note,
+                };
                 let view = self
                     .ledger
                     .read()
                     .await
                     .budget_remaining(&account, PostClass::OrganicMaterial);
-                Ok::<(AccountDigest, Vec<crate::social_digest::AttemptStamp>), String>((AccountDigest {
+                Ok::<(AccountDigest, Vec<crate::social_digest::AttemptStamp>, crate::social_digest::AccountTags), String>((AccountDigest {
                     account_id: id,
                     platform: account.platform.clone(),
                     counts,
@@ -304,16 +333,26 @@ impl SocialFabric {
                     account_left: view.account_daily_remaining,
                     class_left: view.class_daily_remaining,
                     paused: view.paused,
-                }, stamps))
+                }, stamps, tags))
             }
         });
         let mut accounts = Vec::new();
         let mut attempts = Vec::new();
+        let mut account_tags = Vec::new();
         for r in futures::future::join_all(reads).await {
-            let (a, stamps) = r?;
+            let (a, stamps, tags) = r?;
             accounts.push(a);
             attempts.extend(stamps);
+            account_tags.push(tags);
         }
+        // Same order as the rest of the digest: Moltbook, X, Instagram, Facebook, LinkedIn, then the rest.
+        account_tags.sort_by(|a, b| {
+            crate::social_digest::display_rank(&a.platform)
+                .cmp(&crate::social_digest::display_rank(&b.platform))
+                .then(a.platform.cmp(&b.platform))
+                .then(a.account_id.cmp(&b.account_id))
+        });
+        let tags_block = crate::social_digest::render_tags(&account_tags, (widest / 24).max(1) as i64);
         let known: Vec<(String, String)> =
             accounts.iter().map(|a| (a.account_id.clone(), a.platform.clone())).collect();
         let limits = crate::social_digest::render_limits(&crate::social_digest::limit_usage(
@@ -336,15 +375,21 @@ impl SocialFabric {
                 self.digest.whatsapp,
                 "digest.social.whatsapp",
                 "Social digest",
-                crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
+                crate::social_digest::insert_tags(
+                    crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
+                    &tags_block,
+                ),
             ),
             (
                 self.digest.slack,
                 "digest.social.slack",
                 "Social digest (limits and thresholds)",
-                crate::social_digest::insert_limits(
-                    crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
-                    &limits,
+                crate::social_digest::insert_tags(
+                    crate::social_digest::insert_limits(
+                        crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
+                        &limits,
+                    ),
+                    &tags_block,
                 ),
             ),
         ] {

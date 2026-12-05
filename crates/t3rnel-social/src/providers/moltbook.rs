@@ -513,6 +513,44 @@ impl MoltbookProvider {
 
     /// `GET /agents/me` — who the key belongs to, plus the standing numbers
     /// the old `account()`/`standing()` pair reported.
+    /// The account's recent posts, newest first, following the platform's
+    /// cursor (offset paging does nothing; the cursor works). `query.limit`
+    /// caps how many are returned (default 100, at most 300).
+    async fn recent_posts(&self, credential: &Credential, query: &Value) -> SocialResult<Value> {
+        let want = query.get("limit").and_then(Value::as_u64).unwrap_or(100).min(300) as usize;
+        let mut out: Vec<Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        while out.len() < want {
+            let path = match &cursor {
+                Some(c) => format!("/agents/me/posts?limit=50&cursor={c}"),
+                None => "/agents/me/posts?limit=50".to_string(),
+            };
+            let page = self.get(credential, &path).await?;
+            let posts = page.get("posts").and_then(Value::as_array).cloned().unwrap_or_default();
+            if posts.is_empty() {
+                break;
+            }
+            for p in posts {
+                if p["is_deleted"].as_bool() == Some(true) || p["is_spam"].as_bool() == Some(true) {
+                    continue;
+                }
+                out.push(json!({
+                    "id": p["id"],
+                    "text": p["content"],
+                    "created_at": p["created_at"],
+                    "upvotes": p["upvotes"].as_u64().unwrap_or(0),
+                    "comments": p["comment_count"].as_u64().unwrap_or(0),
+                }));
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        out.truncate(want);
+        Ok(json!({ "posts": out }))
+    }
+
     async fn account_status(&self, credential: &Credential) -> SocialResult<Value> {
         let v = self.get(credential, "/agents/me").await?;
         let a = v.get("agent").filter(|a| a.is_object()).unwrap_or(&v);
@@ -667,6 +705,7 @@ impl SocialProvider for MoltbookProvider {
                     }
                 }
             }
+            ReadKind::RecentPosts => self.recent_posts(credential, &query).await,
             _ => Err(SocialError::InvalidConfig(format!(
                 "moltbook does not implement {kind:?}"
             ))),
