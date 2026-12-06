@@ -42,6 +42,8 @@ pub enum Refusal {
     CircuitOpen { retry_after: Duration },
     /// Account not configured.
     UnknownAccount(String),
+    /// The account is halted: a call failed with a sign the platform may block it.
+    Halted(String),
 }
 
 impl Refusal {
@@ -65,6 +67,7 @@ impl Refusal {
                 retry_after.as_secs()
             )),
             Refusal::UnknownAccount(id) => SocialError::NotFound(format!("no account {id}")),
+            Refusal::Halted(why) => SocialError::Refused(format!("account halted: {why}")),
         }
     }
 }
@@ -102,6 +105,8 @@ pub struct Ledger {
     circuits: HashMap<String, ProviderCircuit>,
     /// Global pause (config `social.paused` mirrored here for the hot path).
     paused: bool,
+    /// Accounts stopped because a call showed a sign of a platform block.
+    halts: crate::halt::HaltBook,
     /// Test clock override; production uses Utc::now via entry timestamps.
     now: fn() -> DateTime<Utc>,
 }
@@ -116,6 +121,7 @@ impl Ledger {
             provider_log: HashMap::new(),
             circuits: HashMap::new(),
             paused: false,
+            halts: crate::halt::HaltBook::new(),
             now: Utc::now,
         }
     }
@@ -136,6 +142,41 @@ impl Ledger {
         self.disabled.remove(account_id);
     }
 
+    /// Keep halts in `path` so they survive a restart. Fails when the file is
+    /// unreadable: guessing that nobody is halted could resume a stopped account.
+    pub fn load_halts(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.halts = crate::halt::HaltBook::load(path)?;
+        Ok(())
+    }
+
+    /// Look at a failed call and halt the account if it shows a block risk.
+    /// `allow_cooling` is false for reads. Returns the halt when it is news.
+    pub fn note_error(
+        &mut self,
+        account_id: &str,
+        error: &SocialError,
+        allow_cooling: bool,
+    ) -> Option<crate::halt::Halt> {
+        let now = (self.now)();
+        let halt = crate::halt::classify(error, now, allow_cooling)?;
+        self.halts.set(account_id, halt.clone(), now).then_some(halt)
+    }
+
+    /// The halt in force for an account now.
+    pub fn halted(&self, account_id: &str) -> Option<crate::halt::Halt> {
+        self.halts.active(account_id, (self.now)()).cloned()
+    }
+
+    /// Every halt in force now.
+    pub fn halts_active(&self) -> Vec<(String, crate::halt::Halt)> {
+        self.halts.all_active((self.now)())
+    }
+
+    /// Lift an account's halt (the operator's decision). True when there was one.
+    pub fn resume(&mut self, account_id: &str) -> bool {
+        self.halts.clear(account_id)
+    }
+
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
     }
@@ -152,6 +193,9 @@ impl Ledger {
         }
         if self.disabled.contains(&account.id) {
             return Err(Refusal::AccountDisabled);
+        }
+        if let Some(h) = self.halts.active(&account.id, (self.now)()) {
+            return Err(Refusal::Halted(h.reason.clone()));
         }
         if !self.policies.contains_key(&account.id) {
             return Err(Refusal::UnknownAccount(account.id.clone()));
@@ -193,13 +237,12 @@ impl Ledger {
         if let Some(rule) = policy.classes.get(&class) {
             if rule.min_gap > Duration::ZERO {
                 if let Some(last) = account_entries
-                    .map(|e| {
+                    .and_then(|e| {
                         e.iter()
                             .rev()
                             .find(|x| x.counted && x.class == class)
                             .map(|x| x.at)
                     })
-                    .flatten()
                 {
                     let elapsed = now.signed_duration_since(last).to_std().unwrap_or_default();
                     if elapsed < rule.min_gap {
@@ -315,7 +358,9 @@ impl Ledger {
                 .and_then(|p| p.classes.get(&class))
                 .and_then(|r| r.daily_cap)
                 .map(|cap| cap.saturating_sub(class_used)),
-            paused: self.paused || self.disabled.contains(&account.id),
+            paused: self.paused
+                || self.disabled.contains(&account.id)
+                || self.halts.active(&account.id, now).is_some(),
         }
     }
 
@@ -387,6 +432,26 @@ mod tests {
             ledger.check(&a, "zernio", PostClass::Promo).unwrap_err(),
             Refusal::AccountDisabled
         );
+    }
+
+    #[test]
+    fn a_halted_account_is_refused_and_reads_as_paused_until_resumed() {
+        let mut ledger = Ledger::new(BudgetLimits::default());
+        let a = account("x1");
+        ledger.register_account(&a, AccountPolicy::default());
+        assert!(ledger.check(&a, "zernio", PostClass::OrganicMaterial).is_ok());
+        let halt = ledger
+            .note_error(&a.id, &SocialError::AuthFailed("HTTP 403 account restricted".into()), true)
+            .expect("a hard signal halts");
+        assert!(halt.reason.contains("restricted"));
+        assert!(matches!(
+            ledger.check(&a, "zernio", PostClass::OrganicMaterial),
+            Err(Refusal::Halted(_))
+        ));
+        assert!(ledger.budget_remaining(&a, PostClass::OrganicMaterial).paused);
+        assert!(ledger.note_error(&a.id, &SocialError::AuthFailed("again".into()), true).is_none());
+        assert!(ledger.resume(&a.id));
+        assert!(ledger.check(&a, "zernio", PostClass::OrganicMaterial).is_ok());
     }
 
     #[test]

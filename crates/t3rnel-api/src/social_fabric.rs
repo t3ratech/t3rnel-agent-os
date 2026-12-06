@@ -149,7 +149,15 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
     if config.paused {
         ledger.set_paused(true);
     }
+    // Halts are kept on disk so a restart cannot resume an account that was
+    // stopped. An unreadable file refuses to start the fabric: guessing that
+    // nobody is halted is how a blocked account gets hit again.
+    ledger
+        .load_halts(&state_dir.join("social").join("halts.json"))
+        .map_err(|e| SocialError::InvalidConfig(format!("halts file: {e}")))?;
     let ledger = Arc::new(tokio::sync::RwLock::new(ledger));
+    let (halt_tx, halt_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(String, t3rnel_social::halt::Halt)>();
 
     let publisher = Publisher::new(
         queue.clone(),
@@ -158,7 +166,10 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
         Arc::new(EnvCredentials),
         config.routes.clone(),
         gate,
-    );
+    )
+    .with_halt_hook(Arc::new(move |account_id: &str, halt: &t3rnel_social::halt::Halt| {
+        let _ = halt_tx.send((account_id.to_string(), halt.clone()));
+    }));
 
     let fabric = Arc::new(SocialFabric {
         publisher,
@@ -178,6 +189,11 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
     {
         let fabric = fabric.clone();
         tokio::spawn(async move { fabric.scheduler_loop().await });
+    }
+
+    {
+        let fabric = fabric.clone();
+        tokio::spawn(async move { fabric.halt_alert_loop(halt_rx).await });
     }
 
     if config.digest.enabled {
@@ -368,6 +384,15 @@ impl SocialFabric {
             Some(read_sentinel_blocks(&self.digest.sentinel_audit_path, since))
         };
         let offset = self.digest.utc_offset_hours;
+        let halted = crate::social_digest::render_halts(
+            &self
+                .publisher
+                .halts()
+                .await
+                .into_iter()
+                .map(|(id, h)| (id, h.reason, h.until))
+                .collect::<Vec<_>>(),
+        );
 
         let mut sent = 0;
         for (enabled, kind, title, body) in [
@@ -375,21 +400,27 @@ impl SocialFabric {
                 self.digest.whatsapp,
                 "digest.social.whatsapp",
                 "Social digest",
-                crate::social_digest::insert_tags(
-                    crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
-                    &tags_block,
+                format!(
+                    "{halted}{}",
+                    crate::social_digest::insert_tags(
+                        crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
+                        &tags_block,
+                    )
                 ),
             ),
             (
                 self.digest.slack,
                 "digest.social.slack",
                 "Social digest (limits and thresholds)",
-                crate::social_digest::insert_tags(
-                    crate::social_digest::insert_limits(
-                        crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
-                        &limits,
-                    ),
-                    &tags_block,
+                format!(
+                    "{halted}{}",
+                    crate::social_digest::insert_tags(
+                        crate::social_digest::insert_limits(
+                            crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
+                            &limits,
+                        ),
+                        &tags_block,
+                    )
                 ),
             ),
         ] {
@@ -501,6 +532,39 @@ post {post_id} on {platform} as {account_id}")
         tokio::spawn(async move {
             let _ = service.emit(env).await;
         });
+    }
+
+    /// Announce each new halt on `social.<platform>.halted` (Slack and the alert
+    /// routes), with the platform's exact words so the operator can judge it.
+    async fn halt_alert_loop(
+        self: Arc<Self>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<(String, t3rnel_social::halt::Halt)>,
+    ) {
+        while let Some((account_id, halt)) = rx.recv().await {
+            tracing::warn!(account = %account_id, reason = %halt.reason, "social account halted");
+            let Some(service) = self.comms.get().cloned() else { continue };
+            let platform = self
+                .accounts
+                .get(&account_id)
+                .map(|a| a.platform.clone())
+                .unwrap_or_else(|| "unknown".into());
+            let how = match halt.until {
+                Some(u) => format!("It resumes by itself at {}.", u.format("%Y-%m-%d %H:%M UTC")),
+                None => format!(
+                    "It stays stopped until you lift it: POST /api/social/accounts/{account_id}/resume"
+                ),
+            };
+            let mut env = Envelope::new(Source::Core, format!("social.{platform}.halted"));
+            env.severity = Severity::Error;
+            env.title = format!("⛔ {account_id} stopped: {}", halt.reason.chars().take(90).collect::<String>());
+            env.body = format!(
+                "Posting, replies and likes for {account_id} are stopped because the platform may be about to block it.\n\n{}\n\n{how}",
+                halt.reason
+            );
+            env.trust = Trust::CoreAuthored;
+            env.data_class = DataClass::Public;
+            let _ = service.emit(env).await;
+        }
     }
 
     fn account(&self, id: &str) -> Result<SocialAccount, String> {
@@ -764,7 +828,17 @@ impl SocialPort for SocialFabric {
             req.get("kind").cloned().unwrap_or(Value::Null),
         )
         .map_err(|e| format!("bad read kind: {e}"))?;
-        let query = req.get("query").cloned().unwrap_or(Value::Null);
+        let mut query = req.get("query").cloned().unwrap_or(Value::Null);
+        // Callers know a post by the fabric's destination id; the platform knows
+        // it by its own. Translate here so no plugin needs the platform's id.
+        if query.get("post_id").is_none() {
+            if let Some(dest) = query.get("destination_id").and_then(|v| v.as_str()) {
+                let record = self.queue.get(dest).await.map_err(|e| e.to_string())?;
+                if let Some(pid) = record.and_then(|r| r.platform_post_id) {
+                    query["post_id"] = Value::String(pid);
+                }
+            }
+        }
         let out = self
             .publisher
             .read(&account, kind, query)
@@ -1227,4 +1301,42 @@ mod sentinel_tests {
         assert_eq!(t.to_rfc3339(), "2026-12-04T08:00:00+00:00");
         assert!(parse_scheduled_for(Some(&json!("tomorrow"))).unwrap_err().contains("bad scheduled_for"));
     }
+}
+
+/// GET /api/social/halts — accounts stopped because a platform may block them.
+pub async fn halts_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    let halts: Vec<serde_json::Value> = fabric
+        .publisher
+        .halts()
+        .await
+        .into_iter()
+        .map(|(id, h)| serde_json::json!({"account_id": id, "halt": h}))
+        .collect();
+    axum::Json(serde_json::json!({"halts": halts})).into_response()
+}
+
+/// POST /api/social/accounts/{id}/resume — the operator lifts a halt.
+pub async fn resume_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    let lifted = fabric.publisher.resume(&id).await;
+    tracing::warn!(account = %id, lifted, "social halt lifted by the operator");
+    axum::Json(serde_json::json!({"account_id": id, "lifted": lifted})).into_response()
 }

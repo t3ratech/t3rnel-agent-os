@@ -50,7 +50,7 @@ const NEEDS_TITLE: &[&str] = &["youtube", "reddit"];
 const NEEDS_SUBREDDIT: &[&str] = &["reddit"];
 
 pub struct ZernioProvider {
-    client: reqwest::Client,
+    pub(super) client: reqwest::Client,
 }
 
 impl ZernioProvider {
@@ -60,7 +60,7 @@ impl ZernioProvider {
         }
     }
 
-    fn base(credential: &Credential) -> String {
+    pub(super) fn base(credential: &Credential) -> String {
         credential
             .field("base_url")
             .unwrap_or(DEFAULT_BASE)
@@ -68,7 +68,7 @@ impl ZernioProvider {
             .to_string()
     }
 
-    fn auth(credential: &Credential) -> SocialResult<reqwest::header::HeaderValue> {
+    pub(super) fn auth(credential: &Credential) -> SocialResult<reqwest::header::HeaderValue> {
         let value = format!("Bearer {}", credential.secret.as_str());
         reqwest::header::HeaderValue::from_str(&value).map_err(|e| {
             SocialError::InvalidConfig(format!("zernio key is not a valid header: {e}"))
@@ -80,7 +80,7 @@ impl ZernioProvider {
     /// `credential.field("account_id")` wins (explicit config). Otherwise the
     /// account is looked up by platform + optional label/username match so a
     /// reconnected account keeps working without an edit.
-    async fn resolve_account_id(
+    pub(super) async fn resolve_account_id(
         &self,
         credential: &Credential,
         account: &SocialAccount,
@@ -424,7 +424,7 @@ impl SocialProvider for ZernioProvider {
 
     async fn read(
         &self,
-        _account: &SocialAccount,
+        account: &SocialAccount,
         credential: &Credential,
         kind: ReadKind,
         query: Value,
@@ -469,6 +469,9 @@ impl SocialProvider for ZernioProvider {
                 let body: Value = response.json().await?;
                 Ok(json!({"accounts": body.get("accounts").cloned().unwrap_or(Value::Null)}))
             }
+            ReadKind::CommentedPosts | ReadKind::PostComments | ReadKind::PostMetrics => {
+                self.engage_read(account, credential, kind, &query).await
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "zernio does not implement {kind:?}"
             ))),
@@ -477,14 +480,19 @@ impl SocialProvider for ZernioProvider {
 
     async fn act(
         &self,
-        _account: &SocialAccount,
-        _credential: &Credential,
-        _kind: ActKind,
-        _payload: Value,
+        account: &SocialAccount,
+        credential: &Credential,
+        kind: ActKind,
+        payload: Value,
     ) -> SocialResult<Value> {
-        Err(SocialError::InvalidConfig(
-            "zernio acts are not implemented yet".into(),
-        ))
+        match kind {
+            ActKind::Reply | ActKind::LikeComment | ActKind::LikePost => {
+                self.engage_act(account, credential, kind, &payload).await
+            }
+            other => Err(SocialError::InvalidConfig(format!(
+                "zernio does not implement action {other:?}"
+            ))),
+        }
     }
 
     fn classify_error(&self, status: u16, body: &str) -> Option<SocialError> {

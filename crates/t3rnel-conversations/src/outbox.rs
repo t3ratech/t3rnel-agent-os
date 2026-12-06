@@ -91,6 +91,9 @@ pub struct Outbox {
     conn: Mutex<Connection>,
 }
 
+/// One buffered digest envelope: (dest, route, window_secs, started_at, json).
+pub type DigestRow = (String, String, u64, DateTime<Utc>, String);
+
 impl Outbox {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
@@ -223,7 +226,7 @@ impl Outbox {
     }
 
     /// Every buffered digest envelope: (dest, route, window_secs, started_at, json).
-    pub fn digest_load(&self) -> rusqlite::Result<Vec<(String, String, u64, DateTime<Utc>, String)>> {
+    pub fn digest_load(&self) -> rusqlite::Result<Vec<DigestRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT dest, route, window_secs, started_at, envelope_json

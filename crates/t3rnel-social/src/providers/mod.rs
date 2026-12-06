@@ -10,6 +10,7 @@ pub mod moltbook_solver;
 pub mod typefully;
 pub mod upload_post;
 pub mod zernio;
+mod zernio_engage;
 
 pub use buffer::BufferProvider;
 pub use moltbook::MoltbookProvider;

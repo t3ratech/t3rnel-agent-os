@@ -302,9 +302,8 @@ impl SlackAdapter {
                         ));
                     }
                     return Self::find_channel_in_list(&json, key)
-                        .map(|id| {
+                        .inspect(|id| {
                             self.channel_id_cache.insert(key.to_string(), id.clone());
-                            id
                         })
                         .ok_or_else(|| format!("slack channel '#{key}' not found"));
                 }

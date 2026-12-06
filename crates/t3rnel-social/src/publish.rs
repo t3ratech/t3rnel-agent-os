@@ -45,6 +45,9 @@ pub struct PublishRequest {
     pub scheduled_for: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Called with the account id and the halt whenever an account is newly halted.
+pub type HaltHook = Arc<dyn Fn(&str, &crate::halt::Halt) + Send + Sync>;
+
 /// Orchestrates one publish end-to-end: enqueue → gate → route → deliver →
 /// resolve pending → record. Constructed once per kernel.
 pub struct Publisher {
@@ -58,6 +61,8 @@ pub struct Publisher {
     /// Content checkpoint asked at send time (the sentinel). Required: a
     /// publisher with no gate would publish unchecked text.
     gate: Arc<dyn EgressGate>,
+    /// Told when an account is halted (to alert the operator). Optional.
+    halt_hook: Option<HaltHook>,
 }
 
 /// Resolves `credential_ref` (+ optional per-account fields) into a
@@ -68,6 +73,7 @@ pub trait CredentialResolver: Send + Sync {
 }
 
 /// Map-backed resolver for tests.
+#[derive(Default)]
 pub struct MapCredentials {
     secrets: std::collections::HashMap<String, Credential>,
 }
@@ -113,6 +119,25 @@ impl Publisher {
             credentials,
             routes,
             gate,
+            halt_hook: None,
+        }
+    }
+
+    /// Call `hook(account_id, halt)` whenever an account is newly halted.
+    pub fn with_halt_hook(
+        mut self,
+        hook: HaltHook,
+    ) -> Self {
+        self.halt_hook = Some(hook);
+        self
+    }
+
+    /// Show a failed call to the ledger; halt the account when it signals a block
+    /// risk, and tell the hook.
+    async fn note_failure(&self, account_id: &str, error: &SocialError, allow_cooling: bool) {
+        let halt = self.ledger.write().await.note_error(account_id, error, allow_cooling);
+        if let (Some(h), Some(hook)) = (halt, &self.halt_hook) {
+            hook(account_id, &h);
         }
     }
 
@@ -388,13 +413,17 @@ impl Publisher {
                     let mut ledger = self.ledger.write().await;
                     ledger.record_outcome(provider.identifier(), false);
                     drop(ledger);
+                    // A sign of a platform block stops the account here, before
+                    // another provider or another post is tried against it.
+                    self.note_failure(&request.account.id, &error, true).await;
                     last_error = error.to_string();
                     // Credential and rate errors are provider-scoped; anything
                     // else may be content-shaped and fail identically
                     // everywhere — but trying the next provider costs one
                     // budget slot already spent, so continue only for
                     // clearly transport-scoped failures.
-                    if !is_failover_worthy(&error) {
+                    let halted = self.ledger.read().await.halted(&request.account.id).is_some();
+                    if halted || !is_failover_worthy(&error) {
                         return self
                             .queue
                             .record_attempt(
@@ -523,7 +552,12 @@ impl Publisher {
             .next()
             .ok_or_else(|| SocialError::ProviderUnavailable(account.platform.clone()))?;
         let credential = self.credentials.resolve(account).await?;
-        provider.read(account, &credential, kind, query).await
+        let out = provider.read(account, &credential, kind, query).await;
+        if let Err(e) = &out {
+            // Only a hard sign: a throttled read backs off, it does not stop posting.
+            self.note_failure(&account.id, e, false).await;
+        }
+        out
     }
 
     /// Read through a specific provider — reconcile knows which provider
@@ -558,8 +592,29 @@ impl Publisher {
             .into_iter()
             .next()
             .ok_or_else(|| SocialError::ProviderUnavailable(account.platform.clone()))?;
+        // A halted account answers nobody and likes nothing. Reconcile only
+        // reads state back, so it still runs.
+        if matches!(kind, ActKind::Reply | ActKind::LikeComment | ActKind::LikePost) {
+            if let Some(h) = self.ledger.read().await.halted(&account.id) {
+                return Err(SocialError::Refused(format!("account halted: {}", h.reason)));
+            }
+        }
         let credential = self.credentials.resolve(account).await?;
-        provider.act(account, &credential, kind, payload).await
+        let out = provider.act(account, &credential, kind, payload).await;
+        if let Err(e) = &out {
+            self.note_failure(&account.id, e, true).await;
+        }
+        out
+    }
+
+    /// Halts in force now.
+    pub async fn halts(&self) -> Vec<(String, crate::halt::Halt)> {
+        self.ledger.read().await.halts_active()
+    }
+
+    /// Lift an account's halt. True when there was one.
+    pub async fn resume(&self, account_id: &str) -> bool {
+        self.ledger.write().await.resume(account_id)
     }
 }
 

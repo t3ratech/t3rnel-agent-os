@@ -68,8 +68,7 @@ fn url_host(w: &str) -> String {
 /// ("...fits your work? #Python #AI"): tags close a post, they are not prose.
 fn strip_trailing_hashtags(text: &str) -> String {
     let mut t = text.trim_end().to_string();
-    loop {
-        let Some(i) = t.rfind(char::is_whitespace) else { break };
+    while let Some(i) = t.rfind(char::is_whitespace) {
         let word = &t[i..].trim_start();
         let is_tag = word.starts_with('#')
             && word.len() > 1

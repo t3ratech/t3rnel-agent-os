@@ -158,7 +158,7 @@ pub struct ClassSpacing {
 }
 
 /// Config-facing account rules; the kernel converts to `AccountPolicy`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccountRules {
     /// Per-class spacing/caps.
     #[serde(default)]
@@ -166,15 +166,6 @@ pub struct AccountRules {
     /// Minimum minutes between any two posts regardless of class.
     #[serde(default)]
     pub global_gap_minutes: u32,
-}
-
-impl Default for AccountRules {
-    fn default() -> Self {
-        Self {
-            classes: HashMap::new(),
-            global_gap_minutes: 0,
-        }
-    }
 }
 
 impl AccountPolicy {

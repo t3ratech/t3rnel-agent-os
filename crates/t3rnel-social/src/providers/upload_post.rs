@@ -7,7 +7,7 @@
 //! Three endpoints by media shape: `/upload_text` (text), `/upload_photos`
 //! (images), `/upload` (video). All take `user` (the Upload-Post *profile*
 //! name — e.g. "T3rnel", NOT the social handle; the API 400s on handles)
-//! + `platform[]` + title/description; `async_upload=true` makes
+//! and `platform[]` and title/description; `async_upload=true` makes
 //! every post return a request id polled via the upload-status endpoint.
 //!
 //! `user` comes from `credential.fields["user"]`, falling back to

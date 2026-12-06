@@ -5476,6 +5476,7 @@ dependencies = [
  "sha2",
  "social-guard",
  "t3rnel-types",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-test",

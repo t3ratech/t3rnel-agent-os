@@ -249,6 +249,7 @@ const MAX_CONVERSATION_TEXT: usize = 4000;
 /// `comms.notify.send`). The host attaches it once the conversations
 /// service exists; plugins never see routes, platforms or tokens.
 #[async_trait::async_trait]
+#[allow(clippy::too_many_arguments)]
 pub trait CommsEmitPort: Send + Sync {
     /// Emit an operator-facing notice. `plugin_id` becomes the envelope
     /// source so routes/audit attribute it correctly.

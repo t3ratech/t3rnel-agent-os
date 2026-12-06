@@ -267,6 +267,14 @@ pub async fn build_router(
             "/api/social/records",
             axum::routing::get(crate::social_fabric::records_route),
         )
+        .route(
+            "/api/social/halts",
+            axum::routing::get(crate::social_fabric::halts_route),
+        )
+        .route(
+            "/api/social/accounts/{id}/resume",
+            axum::routing::post(crate::social_fabric::resume_route),
+        )
         .route("/api/version", axum::routing::get(routes::version))
         .route(
             "/api/agents",

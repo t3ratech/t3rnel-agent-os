@@ -104,7 +104,7 @@ impl SilenceStore {
             .into_iter()
             .filter(|e| e.until > now)
             .collect();
-        v.sort_by(|a, b| a.until.cmp(&b.until));
+        v.sort_by_key(|e| e.until);
         v
     }
 }

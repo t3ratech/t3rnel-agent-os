@@ -65,7 +65,7 @@ pub fn count_records(records: &[DestinationRecord], account_id: &str, since: Dat
     let mut c = Counts::default();
     for r in records.iter().filter(|r| r.account_id == account_id) {
         if r.state == DestinationState::Published
-            && c.last_post_at.map_or(true, |t| r.updated_at > t)
+            && c.last_post_at.is_none_or(|t| r.updated_at > t)
         {
             c.last_post_at = Some(r.updated_at);
             c.last_post_url = r.platform_url.clone();
@@ -454,6 +454,24 @@ pub fn insert_tags(body: String, tags: &str) -> String {
     }
 }
 
+/// The accounts stopped because a platform may block them, at the very top of a
+/// digest where it cannot be missed. Empty when none is stopped.
+pub fn render_halts(halts: &[(String, String, Option<DateTime<Utc>>)]) -> String {
+    if halts.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("⛔ *Stopped accounts* (no posts, replies or likes until cleared)\n");
+    for (id, reason, until) in halts {
+        let why: String = reason.chars().take(140).collect();
+        match until {
+            Some(u) => out.push_str(&format!("  {id}: {why} · resumes {}\n", u.format("%d %b %H:%M UTC"))),
+            None => out.push_str(&format!("  {id}: {why} · needs you: POST /api/social/accounts/{id}/resume\n")),
+        }
+    }
+    out.push('\n');
+    out
+}
+
 pub fn insert_limits(body: String, limits: &str) -> String {
     if limits.is_empty() {
         return body;
@@ -509,7 +527,7 @@ fn parse_hm(s: &str) -> Option<u32> {
 
 /// Is a digest due? Never sent before counts as due.
 pub fn is_due(last_sent: Option<DateTime<Utc>>, now: DateTime<Utc>, period_hours: u32) -> bool {
-    last_sent.map_or(true, |t| now - t >= Duration::hours(period_hours.max(1) as i64))
+    last_sent.is_none_or(|t| now - t >= Duration::hours(period_hours.max(1) as i64))
 }
 
 /// The sentinel's blocks since `since`, by caller. Lines that do not parse are
@@ -849,6 +867,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_account_is_the_first_thing_the_digest_says() {
+        assert_eq!(render_halts(&[]), "");
+        let t = render_halts(&[
+            ("x_t3ratech".into(), "buffer HTTP 429".into(), Some("2026-12-06T12:00:00Z".parse().unwrap())),
+            ("linkedin_teratech".into(), "account restricted".into(), None),
+        ]);
+        assert!(t.starts_with("⛔ *Stopped accounts*"), "{t}");
+        assert!(t.contains("x_t3ratech: buffer HTTP 429 · resumes 06 Dec 12:00 UTC"), "{t}");
+        assert!(t.contains("linkedin_teratech: account restricted · needs you"), "{t}");
+    }
+
+    #[test]
     fn the_tag_block_sits_before_the_api_limits() {
         let body = "header\n\n🔌 *API limits*\n  x\n\n🛡 Sentinel blocked: 1\n".to_string();
         let out = insert_tags(body.clone(), "🏷 *Content by source*\n");
@@ -1168,8 +1198,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("sub").join("digest-state.json");
         assert!(DigestState::load(&p).unwrap().last_sent.is_none(), "no file is a first run");
-        let mut s = DigestState::default();
-        s.last_sent = Some(t("2026-12-04T10:00:00Z"));
+        let mut s = DigestState { last_sent: Some(t("2026-12-04T10:00:00Z")), ..Default::default() };
         s.stats.insert("a".into(), Stats { posts: Some(7), ..Default::default() });
         s.save(&p).unwrap();
         assert_eq!(DigestState::load(&p).unwrap().stats["a"].posts, Some(7));

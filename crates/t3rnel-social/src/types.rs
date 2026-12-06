@@ -95,6 +95,12 @@ pub enum ReadKind {
     /// counts, where the platform exposes them (Moltbook does). Feeds the
     /// digest's per-source-tag results.
     RecentPosts,
+    /// Posts that have comments, newest first (`limit`, optional `cursor`).
+    CommentedPosts,
+    /// The comments on one post (`post_id`, optional `cursor`).
+    PostComments,
+    /// Views and engagement for one published post (`post_id`).
+    PostMetrics,
 }
 
 /// What an act request does. Closed vocabulary; anything not listed is not
@@ -110,4 +116,10 @@ pub enum ActKind {
     Finalize,
     /// Reconcile unconfirmed destinations against the platform.
     Reconcile,
+    /// Reply to a comment (`post_id`, `comment_id`, `message`).
+    Reply,
+    /// Like or react to a comment (`post_id`, `comment_id`).
+    LikeComment,
+    /// Like one of our own posts (`post_id`).
+    LikePost,
 }
