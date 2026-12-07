@@ -69,7 +69,9 @@ impl TypefullyProvider {
             if status.as_u16() == 429 {
                 return Err(SocialError::RateLimited(60));
             }
-            if status.as_u16() == 401 || status.as_u16() == 403 {
+            if status.as_u16() == 401
+                || (status.as_u16() == 403 && !Self::is_policy_rejection(&message))
+            {
                 return Err(SocialError::AuthFailed(format!(
                     "typefully HTTP {status}: {message}"
                 )));
@@ -79,6 +81,14 @@ impl TypefullyProvider {
             )));
         }
         Ok(payload)
+    }
+
+    /// X-side policy rejections arrive as 403 FORBIDDEN but are content
+    /// verdicts, not credential failures — treating them as auth errors
+    /// hard-halts the whole account.
+    fn is_policy_rejection(message: &str) -> bool {
+        let m = message.to_lowercase();
+        m.contains("not allowed by") || m.contains("policy")
     }
 
     /// Resolve the social set id: explicit field wins, else first set.
@@ -314,12 +324,27 @@ impl SocialProvider for TypefullyProvider {
         if status == 429 {
             return Some(SocialError::RateLimited(60));
         }
-        if status == 401 || status == 403 {
+        if status == 401
+            || (status == 403 && !Self::is_policy_rejection(body))
+        {
             return Some(SocialError::AuthFailed(format!(
                 "typefully auth HTTP {status}: {}",
                 body.chars().take(200).collect::<String>()
             )));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_policy_403_is_not_an_auth_failure() {
+        let body = r#"{"code":"FORBIDDEN","message":"This is not allowed by X policy. Direct publishing of X drafts containing URLs is blocked."}"#;
+        assert!(TypefullyProvider::is_policy_rejection(body));
+        assert!(!TypefullyProvider::is_policy_rejection("invalid or expired token"));
+        assert!(!TypefullyProvider::is_policy_rejection("forbidden"));
     }
 }

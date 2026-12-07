@@ -467,7 +467,30 @@ impl SocialProvider for ZernioProvider {
                     .send()
                     .await?;
                 let body: Value = response.json().await?;
-                Ok(json!({"accounts": body.get("accounts").cloned().unwrap_or(Value::Null)}))
+                // Surface the resolved account's profile stats (followersCount
+                // lives under metadata.profileData) alongside the raw list.
+                let mut out = json!({"accounts": body.get("accounts").cloned().unwrap_or(Value::Null)});
+                if let Ok(account_id) = self.resolve_account_id(credential, account).await {
+                    if let Some(entry) = body
+                        .get("accounts")
+                        .and_then(Value::as_array)
+                        .and_then(|a| {
+                            a.iter().find(|e| {
+                                e.get("_id").and_then(Value::as_str) == Some(account_id.as_str())
+                            })
+                        })
+                    {
+                        let pd = entry.pointer("/metadata/profileData").cloned().unwrap_or(Value::Null);
+                        let num = |k: &str| pd.get(k).and_then(Value::as_i64);
+                        if let Some(f) = num("followersCount") {
+                            out["followers"] = json!(f);
+                        }
+                        if let Some(p) = num("postsCount").or_else(|| num("mediaCount")) {
+                            out["posts"] = json!(p);
+                        }
+                    }
+                }
+                Ok(out)
             }
             ReadKind::CommentedPosts | ReadKind::PostComments | ReadKind::PostMetrics => {
                 self.engage_read(account, credential, kind, &query).await

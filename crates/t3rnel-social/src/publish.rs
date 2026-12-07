@@ -442,6 +442,17 @@ impl Publisher {
                             )
                             .await;
                     }
+                    // Failover continues — but the attempt is still recorded so
+                    // the destination shows every provider that was tried.
+                    self.queue
+                        .record_attempt(
+                            destination_id,
+                            provider.identifier(),
+                            AttemptOutcome::Failed,
+                            None,
+                            Some(last_error.clone()),
+                        )
+                        .await?;
                 }
             }
         }

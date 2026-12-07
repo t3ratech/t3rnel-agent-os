@@ -30,6 +30,8 @@ const THREADS_BASE: &str = "https://graph.threads.net";
 const THREADS_REFRESH_WITHIN_SECS: i64 = 14 * 24 * 3600;
 /// Meta only refreshes tokens at least this old.
 const THREADS_MIN_REFRESH_AGE_SECS: i64 = 24 * 3600;
+/// Per-post insights calls are one request each; cap the fan-out.
+const THREADS_INSIGHTS_POSTS: usize = 30;
 
 /// Platforms this transport covers.
 pub const PLATFORMS: &[&str] = &["facebook", "instagram", "threads"];
@@ -118,14 +120,11 @@ impl MetaProvider {
             .map(|i| now - i > THREADS_MIN_REFRESH_AGE_SECS)
             .unwrap_or(true);
         if expiring && old_enough {
-            match self.refresh_threads_token(&state.token).await {
-                Ok(new_state) => {
-                    state = new_state;
-                    Self::write_token_file(path, &state)?;
-                }
-                // A failed refresh must not block posting: try the stored
-                // token anyway — Meta rejects it cleanly if it is dead.
-                Err(_) => {}
+            // A failed refresh must not block posting: try the stored
+            // token anyway — Meta rejects it cleanly if it is dead.
+            if let Ok(new_state) = self.refresh_threads_token(&state.token).await {
+                state = new_state;
+                Self::write_token_file(path, &state)?;
             }
         }
         Ok(state.token)
@@ -527,7 +526,8 @@ impl SocialProvider for MetaProvider {
                         &[("fields", fields), ("limit", "50")],
                     )
                     .await?;
-                let posts = payload
+                let is_threads = account.platform == "threads";
+                let mut posts = payload
                     .get("data")
                     .and_then(Value::as_array)
                     .cloned()
@@ -538,6 +538,12 @@ impl SocialProvider for MetaProvider {
                             .get("created_time")
                             .or_else(|| p.get("timestamp"))
                             .and_then(Value::as_str)?;
+                        // Threads returns "+0000"; the digest parses RFC 3339.
+                        let at = if is_threads {
+                            at.replacen("+0000", "+00:00", 1)
+                        } else {
+                            at.to_string()
+                        };
                         let comments = p
                             .pointer("/comments/summary/total_count")
                             .or_else(|| p.get("comments_count"))
@@ -547,6 +553,7 @@ impl SocialProvider for MetaProvider {
                             .or_else(|| p.get("like_count"))
                             .and_then(Value::as_u64);
                         let mut out = json!({
+                            "id": p.get("id").and_then(Value::as_str).unwrap_or(""),
                             "text": p
                                 .get("message")
                                 .or_else(|| p.get("caption"))
@@ -564,7 +571,100 @@ impl SocialProvider for MetaProvider {
                         Some(out)
                     })
                     .collect::<Vec<_>>();
+                // Threads exposes engagement only through per-media insights
+                // (likes/replies/reposts/quotes). Fetch it for the most recent
+                // posts — one call each, capped so a deep read stays cheap.
+                if is_threads {
+                    for post in posts.iter_mut().take(THREADS_INSIGHTS_POSTS) {
+                        let id = post.get("id").and_then(Value::as_str).unwrap_or("");
+                        if id.is_empty() {
+                            continue;
+                        }
+                        if let Ok(insights) = self
+                            .get(
+                                THREADS_BASE,
+                                credential,
+                                &format!("/{id}/insights"),
+                                &[("metric", "likes,replies,reposts,quotes")],
+                            )
+                            .await
+                        {
+                            let metric = |name: &str| -> Option<u64> {
+                                insights
+                                    .get("data")
+                                    .and_then(Value::as_array)?
+                                    .iter()
+                                    .find(|m| m.get("name").and_then(Value::as_str) == Some(name))
+                                    .and_then(|m| m.pointer("/values/0/value"))
+                                    .and_then(Value::as_u64)
+                            };
+                            let replies = metric("replies");
+                            let engagement = ["likes", "reposts", "quotes"]
+                                .iter()
+                                .filter_map(|m| metric(m))
+                                .sum::<u64>();
+                            if let Some(r) = replies {
+                                post["comments"] = json!(r);
+                            }
+                            if engagement > 0 {
+                                post["upvotes"] = json!(engagement);
+                            }
+                        }
+                    }
+                }
+                for post in &mut posts {
+                    if let Some(o) = post.as_object_mut() {
+                        o.remove("id");
+                    }
+                }
                 Ok(json!({"posts": posts}))
+            }
+            ReadKind::AccountStatus => {
+                let threads_cred;
+                let (credential, base) = if account.platform == "threads" {
+                    threads_cred = self.threads_credential(account, credential).await?;
+                    (&threads_cred, THREADS_BASE)
+                } else {
+                    (credential, BASE)
+                };
+                let target = Self::target_id(account, credential)?.to_string();
+                // Fields each platform's profile object actually exposes.
+                let fields = match account.platform.as_str() {
+                    "facebook" => "followers_count,fan_count,name",
+                    "instagram" => "followers_count,media_count,username",
+                    "threads" => "username,name,threads_biography",
+                    other => {
+                        return Err(SocialError::InvalidConfig(format!(
+                            "meta does not serve {other}"
+                        )))
+                    }
+                };
+                let profile = self
+                    .get(base, credential, &format!("/{target}"), &[("fields", fields)])
+                    .await?;
+                let mut out = json!({});
+                let num = |keys: &[&str]| -> Option<i64> {
+                    keys.iter()
+                        .find_map(|k| profile.get(*k).and_then(Value::as_i64))
+                };
+                match account.platform.as_str() {
+                    "facebook" => {
+                        if let Some(f) = num(&["followers_count", "fan_count"]) {
+                            out["followers"] = json!(f);
+                        }
+                    }
+                    "instagram" => {
+                        if let Some(f) = profile.get("followers_count").and_then(Value::as_i64) {
+                            out["followers"] = json!(f);
+                        }
+                        if let Some(m) = profile.get("media_count").and_then(Value::as_i64) {
+                            out["posts"] = json!(m);
+                        }
+                    }
+                    // Threads exposes no follower count on the user object.
+                    _ => {}
+                }
+                Ok(out)
             }
             _ => Err(SocialError::InvalidConfig(format!(
                 "meta does not implement {kind:?}"
