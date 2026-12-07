@@ -39,6 +39,46 @@ pub const PLATFORMS: &[&str] = &[
     "mastodon",
 ];
 
+/// Map a Buffer failure onto a typed error. Plan/quota exhaustion is
+/// provider-scoped — the account is fine, Buffer just cannot serve until the
+/// allowance resets — so it becomes `ProviderUnavailable`, which the fabric
+/// fails over on (to Typefully/Upload-Post) without halting the account.
+/// `RateLimited` would be wrong here: it earns the whole account a cooling
+/// halt and blocks the failover too.
+fn buffer_error(status: u16, body: &str) -> SocialError {
+    let lower = body.to_lowercase();
+    let quotaish = [
+        "quota",
+        "credit",
+        "plan limit",
+        "plan's limit",
+        "upgrade",
+        "insufficient",
+        "exceeded",
+        "payment",
+        "subscription",
+    ]
+    .iter()
+    .any(|w| lower.contains(w));
+    if quotaish || status == 402 {
+        return SocialError::ProviderUnavailable(format!(
+            "buffer quota/plan exhausted (HTTP {status}): {}",
+            body.chars().take(300).collect::<String>()
+        ));
+    }
+    if status != 200 {
+        SocialError::PlatformError(format!(
+            "buffer HTTP {status}: {}",
+            body.chars().take(300).collect::<String>()
+        ))
+    } else {
+        SocialError::PlatformError(format!(
+            "buffer graphql: {}",
+            body.chars().take(300).collect::<String>()
+        ))
+    }
+}
+
 /// Escape a Rust string into a GraphQL string literal.
 fn gql_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -95,10 +135,7 @@ impl BufferProvider {
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
-            return Err(SocialError::PlatformError(format!(
-                "buffer HTTP {status}: {}",
-                body.to_string().chars().take(300).collect::<String>()
-            )));
+            return Err(buffer_error(status.as_u16(), &body.to_string()));
         }
         if let Some(errors) = body.get("errors").and_then(Value::as_array) {
             if !errors.is_empty() {
@@ -106,9 +143,7 @@ impl BufferProvider {
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or("graphql error");
-                return Err(SocialError::PlatformError(format!(
-                    "buffer graphql: {message}"
-                )));
+                return Err(buffer_error(200, message));
             }
         }
         Ok(body.get("data").cloned().unwrap_or(Value::Null))

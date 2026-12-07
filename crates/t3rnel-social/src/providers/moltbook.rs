@@ -537,9 +537,14 @@ impl MoltbookProvider {
                 out.push(json!({
                     "id": p["id"],
                     "text": p["content"],
+                    "title": p["title"],
+                    "community": p["submolt_name"].as_str()
+                        .or_else(|| p["community"].as_str())
+                        .or_else(|| p["submolt"].as_str()),
                     "created_at": p["created_at"],
                     "upvotes": p["upvotes"].as_u64().unwrap_or(0),
                     "comments": p["comment_count"].as_u64().unwrap_or(0),
+                    "verification_status": p["verification_status"],
                 }));
             }
             cursor = page["next_cursor"].as_str().map(str::to_string);
@@ -706,6 +711,66 @@ impl SocialProvider for MoltbookProvider {
                 }
             }
             ReadKind::RecentPosts => self.recent_posts(credential, &query).await,
+            ReadKind::PostComments => {
+                let post_id = query
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                // The raw comment tree (`replies` nested); the caller walks it.
+                let v = self
+                    .get(
+                        credential,
+                        &format!("/posts/{post_id}/comments?sort=new&limit=20"),
+                    )
+                    .await?;
+                Ok(json!({"comments": v.get("comments").cloned().unwrap_or(Value::Null)}))
+            }
+            ReadKind::Notifications => {
+                let limit = query.get("limit").and_then(Value::as_u64).unwrap_or(50).min(100);
+                let v = self
+                    .get(credential, &format!("/notifications?limit={limit}"))
+                    .await?;
+                Ok(json!({"notifications": v.get("notifications").cloned().unwrap_or(Value::Null)}))
+            }
+            ReadKind::Feed => {
+                let community = query
+                    .get("community")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("community required".into()))?;
+                let limit = query.get("limit").and_then(Value::as_u64).unwrap_or(10).min(50);
+                let v = self
+                    .get(
+                        credential,
+                        &format!(
+                            "/posts?submolt={}&sort=new&limit={limit}",
+                            community.trim_start_matches("m/")
+                        ),
+                    )
+                    .await?;
+                Ok(json!({"posts": v.get("posts").cloned().unwrap_or(Value::Null)}))
+            }
+            ReadKind::Communities => {
+                let limit = query.get("limit").and_then(Value::as_u64).unwrap_or(100).min(200);
+                let v = self.get(credential, &format!("/submolts?limit={limit}")).await?;
+                let list = v
+                    .get("submolts")
+                    .or_else(|| v.get("results"))
+                    .or_else(|| v.get("items"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let names: Vec<String> = list
+                    .iter()
+                    .filter_map(|s| {
+                        s["name"]
+                            .as_str()
+                            .or_else(|| s["submolt_name"].as_str())
+                            .map(|n| n.trim_start_matches("m/").to_string())
+                    })
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                Ok(json!({"communities": names}))
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "moltbook does not implement {kind:?}"
             ))),
@@ -742,6 +807,77 @@ impl SocialProvider for MoltbookProvider {
                         "health": h,
                     })),
                 }
+            }
+            // Comments carry the same pending-challenge flow as posts: the
+            // create response nests `verification` and the content stays
+            // hidden until it is answered.
+            ActKind::Comment | ActKind::Reply => {
+                let post_id = payload
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                let content = payload
+                    .get("content")
+                    .or_else(|| payload.get("message"))
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.trim().is_empty())
+                    .ok_or_else(|| SocialError::InvalidConfig("content required".into()))?;
+                let mut body = json!({"content": content});
+                if kind == ActKind::Reply {
+                    let parent = payload
+                        .get("comment_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            SocialError::InvalidConfig("comment_id required".into())
+                        })?;
+                    body["parent_id"] = json!(parent);
+                }
+                let created = self
+                    .post(credential, &format!("/posts/{post_id}/comments"), &body)
+                    .await?;
+                self.verify(credential, &created, None).await?;
+                let c = created
+                    .get("comment")
+                    .filter(|c| c.is_object())
+                    .unwrap_or(&created);
+                Ok(json!({"comment_id": c["id"].as_str().unwrap_or("")}))
+            }
+            ActKind::Follow => {
+                let agent = payload
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("agent required".into()))?;
+                self.post(
+                    credential,
+                    &format!("/agents/{}/follow", agent.trim()),
+                    &json!({}),
+                )
+                .await?;
+                Ok(json!({"followed": agent}))
+            }
+            ActKind::JoinCommunity => {
+                let community = payload
+                    .get("community")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("community required".into()))?;
+                self.post(
+                    credential,
+                    &format!(
+                        "/submolts/{}/subscribe",
+                        community.trim().trim_start_matches("m/")
+                    ),
+                    &json!({}),
+                )
+                .await?;
+                Ok(json!({"joined": community}))
+            }
+            ActKind::DeleteOwn => {
+                let post_id = payload
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                self.delete(credential, post_id).await?;
+                Ok(json!({"deleted": post_id}))
             }
             _ => Err(SocialError::InvalidConfig(format!(
                 "moltbook does not implement action {kind:?}"

@@ -268,6 +268,42 @@ impl SocialProvider for TypefullyProvider {
                     .await?;
                 Ok(json!({"social_set": payload}))
             }
+            ReadKind::RecentPosts => {
+                // Published drafts are the public-API view of post history:
+                // text lives in `preview`, the X publish time in
+                // `x_post_published_at`/`published_at`. The per-post analytics
+                // endpoint is plan-gated, so engagement stays absent until the
+                // account's plan exposes it — the digest then shows counts only.
+                let set_id = self.social_set_id(credential).await?;
+                let payload = self
+                    .request(
+                        credential,
+                        reqwest::Method::GET,
+                        &format!(
+                            "/v2/social-sets/{set_id}/drafts?status=published&limit=50"
+                        ),
+                        None,
+                    )
+                    .await?;
+                let posts = payload
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|d| {
+                        let at = d
+                            .get("x_post_published_at")
+                            .or_else(|| d.get("published_at"))
+                            .and_then(Value::as_str)?;
+                        Some(json!({
+                            "text": d.get("preview").and_then(Value::as_str).unwrap_or(""),
+                            "created_at": at,
+                        }))
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"posts": posts}))
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "typefully does not implement {kind:?}"
             ))),

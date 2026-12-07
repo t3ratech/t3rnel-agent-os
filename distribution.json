@@ -2,11 +2,14 @@
  "destinations": [
   {
    "auth": "account",
+   "evaluated_at": "2026-12-06T23:00:29.300Z",
    "id": "product-hunt",
    "kind": "launch",
    "name": "Product Hunt",
-   "state": "not-started",
-   "url": "https://www.producthunt.com/posts/t3rnel-agent-os"
+   "state": "evaluated",
+   "url": "https://www.producthunt.com/posts/t3rnel-agent-os",
+   "verdict": "eligible",
+   "verdict_note": "skip. The lead is a single Instagram reel titled \"AI-Native Services: The Next $1 Trillion Opportunity\". The context contains nothing else to judge it by.\n\n- **Surface:** An Instagram reel, which is c"
   },
   {
    "auth": "account",
@@ -22,19 +25,25 @@
   },
   {
    "auth": "account",
+   "evaluated_at": "2026-12-06T23:00:29.297Z",
    "id": "alternativeto",
    "kind": "directory",
    "name": "AlternativeTo",
-   "state": "not-started",
-   "url": "https://alternativeto.net"
+   "state": "evaluated",
+   "url": "https://alternativeto.net",
+   "verdict": "eligible",
+   "verdict_note": "eligible. AlternativeTo is a free-to-list software alternatives directory, publicly indexable, with categories for \"Developer Tools\", \"Automation\", \"AI Tools\", and \"Command Line Tools\" \u2014 all relevant "
   },
   {
    "auth": "account",
+   "evaluated_at": "2026-12-06T23:09:33.733Z",
    "id": "slant",
    "kind": "directory",
    "name": "Slant",
-   "state": "not-started",
-   "url": "https://www.slant.co"
+   "state": "evaluated",
+   "url": "https://www.slant.co",
+   "verdict": "eligible",
+   "verdict_note": "eligible. Slant is a free-to-list product comparison and recommendation directory, publicly indexable, with a \"Developer Tools\" category relevant to \"t3rnel-agent-os\". It accepts products like T3rnel "
   },
   {
    "auth": "account",
@@ -49,36 +58,48 @@
   },
   {
    "auth": "github",
+   "evaluated_at": "2026-12-06T23:09:33.737Z",
    "id": "awesome-ai-agents",
    "kind": "awesome-list-pr",
    "name": "Awesome AI Agents (PR)",
-   "state": "not-started",
-   "url": "https://github.com/topics/awesome-ai-agents"
+   "state": "evaluated",
+   "url": "https://github.com/topics/awesome-ai-agents",
+   "verdict": "eligible",
+   "verdict_note": "eligible. Slant is a free-to-list product comparison and recommendation directory, publicly indexable, with a \"Developer Tools\" category relevant to \"t3rnel-agent-os\". It accepts products like T3rnel "
   },
   {
    "auth": "account",
+   "evaluated_at": "2026-12-06T23:00:29.294Z",
    "id": "dev-to-article",
    "kind": "article",
    "name": "dev.to launch article",
-   "state": "not-started",
-   "url": "https://dev.to/t3ratech"
+   "state": "evaluated",
+   "url": "https://dev.to/t3ratech",
+   "verdict": "eligible",
+   "verdict_note": "eligible. Awesome AI Agents is a curated GitHub awesome-list maintained via pull requests. It is free to contribute (no cost), publicly indexable via GitHub search and raw README, and directly relevan"
   },
   {
    "auth": "account",
+   "evaluated_at": "2026-12-06T23:00:29.287Z",
    "id": "show-hn",
    "kind": "launch",
    "name": "Show HN",
    "note": "One-shot launch post; operator approval required.",
-   "state": "not-started",
-   "url": "https://news.ycombinator.com/show"
+   "state": "evaluated",
+   "url": "https://news.ycombinator.com/show",
+   "verdict": "eligible",
+   "verdict_note": "eligible. Show HN is a free launch section of Hacker News, publicly indexable (HN pages are crawled and rank well), and highly relevant to \"t3rnel-agent-os\" \u2014 the audience is developers, founders, and"
   },
   {
    "auth": "session",
+   "evaluated_at": "2026-12-06T23:09:33.735Z",
    "id": "indie-hackers",
    "kind": "community",
    "name": "Indie Hackers",
-   "state": "not-started",
-   "url": "https://www.indiehackers.com"
+   "state": "evaluated",
+   "url": "https://www.indiehackers.com",
+   "verdict": "eligible",
+   "verdict_note": "eligible. Indie Hackers is a free founder community and product directory (Stripe-owned), publicly indexable, with a \"Products\" section directly relevant to \"t3rnel-agent-os\" \u2014 the audience is indie d"
   }
  ],
  "note": "Where the public t3rnel-agent-os repo and its docs are listed. Free destinations only; paid-only surfaces are recorded ineligible by vetting, not listed here.",

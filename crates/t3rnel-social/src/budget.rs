@@ -409,6 +409,7 @@ mod tests {
             provider: None,
             label: None,
             credential_ref: "TEST_KEY".into(),
+            credential_refs: std::collections::HashMap::new(),
             credential_fields: std::collections::HashMap::new(),
             policy: None,
             disabled: false,

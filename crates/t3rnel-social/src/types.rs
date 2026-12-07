@@ -101,6 +101,14 @@ pub enum ReadKind {
     PostComments,
     /// Views and engagement for one published post (`post_id`).
     PostMetrics,
+    /// The account's notification inbox (`limit`), newest first — comments
+    /// and replies on our posts, as the platform reports them.
+    Notifications,
+    /// Recent posts in one community (`community`, `limit`) — the feed scan
+    /// engagement uses to find discussions worth joining.
+    Feed,
+    /// The communities that exist (`limit`), as bare names.
+    Communities,
 }
 
 /// What an act request does. Closed vocabulary; anything not listed is not
@@ -122,4 +130,53 @@ pub enum ActKind {
     LikeComment,
     /// Like one of our own posts (`post_id`).
     LikePost,
+    /// Top-level comment on a post (`post_id`, `content`).
+    Comment,
+    /// Follow an agent/account (`agent` — name or id).
+    Follow,
+    /// Join/subscribe to a community (`community`).
+    JoinCommunity,
+    /// Delete our own post (`post_id`).
+    DeleteOwn,
+}
+
+#[cfg(test)]
+mod kind_serde_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_kind_strings_parse() {
+        for k in [
+            "account_status",
+            "post_status",
+            "queue_status",
+            "recent_posts",
+            "commented_posts",
+            "post_comments",
+            "post_metrics",
+            "notifications",
+            "feed",
+            "communities",
+        ] {
+            let v: ReadKind =
+                serde_json::from_value(serde_json::json!(k)).expect(k);
+            let _ = v;
+        }
+        for k in [
+            "publish",
+            "check_progress",
+            "finalize",
+            "reconcile",
+            "reply",
+            "like_comment",
+            "like_post",
+            "comment",
+            "follow",
+            "join_community",
+            "delete_own",
+        ] {
+            let v: ActKind = serde_json::from_value(serde_json::json!(k)).expect(k);
+            let _ = v;
+        }
+    }
 }

@@ -163,6 +163,39 @@ impl UploadPostProvider {
             }
         }
     }
+
+    /// Authenticated JSON request against the REST API (non-multipart).
+    async fn request_json(
+        &self,
+        credential: &Credential,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> SocialResult<Value> {
+        let mut req = self
+            .client
+            .request(method, format!("{BASE}{path}"))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Apikey {}", credential.secret.as_str()),
+            );
+        if !query.is_empty() {
+            req = req.query(query);
+        }
+        let response = req.send().await?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            if status.as_u16() == 429 {
+                return Err(SocialError::RateLimited(60));
+            }
+            return Err(SocialError::PlatformError(format!(
+                "upload-post {path} HTTP {status}: {}",
+                body.to_string().chars().take(300).collect::<String>()
+            )));
+        }
+        Ok(body)
+    }
 }
 
 impl Default for UploadPostProvider {
@@ -311,8 +344,8 @@ impl SocialProvider for UploadPostProvider {
 
     async fn read(
         &self,
-        _account: &SocialAccount,
-        _credential: &Credential,
+        account: &SocialAccount,
+        credential: &Credential,
         kind: ReadKind,
         _query: Value,
     ) -> SocialResult<Value> {
@@ -320,6 +353,117 @@ impl SocialProvider for UploadPostProvider {
             ReadKind::PostStatus => Err(SocialError::InvalidConfig(
                 "use check_progress with pending_data.request_id".into(),
             )),
+            ReadKind::RecentPosts => {
+                let user = Self::user(credential, account)?;
+                let platform = account.platform.as_str();
+                // Captions/dates come from the media list; engagement lives in
+                // the snapshot-cache analytics (no live platform calls, so no
+                // per-request platform quota is spent).
+                let media = self
+                    .request_json(
+                        credential,
+                        reqwest::Method::GET,
+                        "/uploadposts/media",
+                        &[
+                            ("user", user.clone()),
+                            ("platform", platform.to_string()),
+                            ("limit", "100".to_string()),
+                        ],
+                    )
+                    .await?;
+                let mut items: Vec<(String, Value)> = media
+                    .get("uploads")
+                    .or_else(|| media.get("posts"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|m| {
+                        let id = m
+                            .get("id")
+                            .or_else(|| m.get("post_id"))
+                            .and_then(|v| {
+                                v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|i| i.to_string()))
+                            })?;
+                        Some((id, m))
+                    })
+                    .collect();
+                // Metrics keyed by native post id, from cached snapshots.
+                let mut metrics: std::collections::HashMap<String, Value> =
+                    std::collections::HashMap::new();
+                let analytics = self
+                    .request_json(
+                        credential,
+                        reqwest::Method::GET,
+                        "/uploadposts/post-analytics/cached",
+                        &[
+                            ("user", user.clone()),
+                            ("platform", platform.to_string()),
+                            ("limit", "200".to_string()),
+                        ],
+                    )
+                    .await;
+                if let Ok(ref a) = analytics {
+                    for row in a
+                        .get("posts")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        if let Some(id) = row.get("post_id").and_then(Value::as_str) {
+                            metrics.insert(id.to_string(), row.get("metrics").cloned().unwrap_or(Value::Null));
+                        }
+                    }
+                }
+                // If the media list is empty, fall back to analytics rows so
+                // stats still flow for posts whose captions we cannot see.
+                let analytics_value = analytics.ok();
+                if items.is_empty() {
+                    items = analytics_value
+                        .and_then(|a| a.get("posts").and_then(Value::as_array).cloned())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|row| {
+                            let id = row.get("post_id").and_then(Value::as_str)?.to_string();
+                            let mut m = row.clone();
+                            m["caption"] = Value::Null;
+                            m["timestamp"] = row.get("upload_timestamp").cloned().unwrap_or(Value::Null);
+                            Some((id, m))
+                        })
+                        .collect();
+                }
+                let posts = items
+                    .into_iter()
+                    .filter_map(|(id, m)| {
+                        let text = m
+                            .get("caption")
+                            .or_else(|| m.get("title"))
+                            .or_else(|| m.get("description"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let at = m
+                            .get("timestamp")
+                            .or_else(|| m.get("created_at"))
+                            .or_else(|| m.get("upload_timestamp"))
+                            .and_then(Value::as_str)?;
+                        let mut out = json!({
+                            "text": text,
+                            "created_at": at,
+                        });
+                        if let Some(met) = metrics.get(&id).and_then(Value::as_object) {
+                            if let Some(c) = met.get("comments").and_then(Value::as_u64) {
+                                out["comments"] = json!(c);
+                            }
+                            if let Some(l) = met.get("likes").and_then(Value::as_u64) {
+                                out["upvotes"] = json!(l);
+                            }
+                        }
+                        Some(out)
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"posts": posts}))
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "upload-post does not implement {kind:?}"
             ))),

@@ -32,6 +32,12 @@ pub struct SocialAccount {
     /// Credential reference — a secret key name or vault reference the host
     /// resolves. Never the secret itself.
     pub credential_ref: String,
+    /// Per-provider credential overrides: provider id → secret key name.
+    /// A failover route tries several providers against one account; each
+    /// needs its own key. Providers absent from this map use
+    /// `credential_ref`.
+    #[serde(default)]
+    pub credential_refs: HashMap<String, String>,
     /// Non-secret fields the provider consumes alongside the secret
     /// (e.g. `account_id`, `channel_id`, `handle`). Config-visible so an
     /// operator can see exactly what a provider will be given.

@@ -81,11 +81,22 @@ fn read_sentinel_blocks(
 /// without touching providers.
 struct EnvCredentials;
 
+/// The env var name a provider's credential comes from: a per-provider
+/// override in `credential_refs` wins, else the account's `credential_ref`.
+fn credential_env_name<'a>(account: &'a SocialAccount, provider_id: &str) -> &'a str {
+    account
+        .credential_refs
+        .get(provider_id)
+        .map(String::as_str)
+        .unwrap_or(&account.credential_ref)
+}
+
 #[async_trait]
 impl CredentialResolver for EnvCredentials {
-    async fn resolve(&self, account: &SocialAccount) -> SocialResult<Credential> {
-        let secret = std::env::var(&account.credential_ref).map_err(|_| {
-            SocialError::MissingCredential(account.id.clone(), account.credential_ref.clone())
+    async fn resolve(&self, account: &SocialAccount, provider_id: &str) -> SocialResult<Credential> {
+        let env_name = credential_env_name(account, provider_id);
+        let secret = std::env::var(env_name).map_err(|_| {
+            SocialError::MissingCredential(account.id.clone(), env_name.to_string())
         })?;
         let mut credential = Credential::new(secret);
         for (key, value) in &account.credential_fields {
@@ -133,6 +144,8 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
     registry.register(Arc::new(t3rnel_social::providers::moltbook::MoltbookProvider::new()));
     registry.register(Arc::new(t3rnel_social::providers::typefully::TypefullyProvider::new()));
     registry.register(Arc::new(t3rnel_social::providers::upload_post::UploadPostProvider::new()));
+    registry.register(Arc::new(t3rnel_social::providers::meta::MetaProvider::new()));
+    registry.register(Arc::new(t3rnel_social::providers::reddit::RedditProvider::new()));
 
     let store = FileStore::new(state_dir.join("social").join("destinations"))?;
     let queue = Arc::new(Queue::new(store.clone()));
@@ -305,26 +318,44 @@ impl SocialFabric {
                         Err(_) => (None, Some("timed out after 25s".to_string())),
                     }
                 };
-                // Results by source tag. Moltbook is read from the platform itself
-                // (it also carries comments and upvotes, and covers posts made by
-                // either plugin); everything else comes from the fabric's own
-                // published records, which carry no engagement.
-                let (tag_posts, engagement_note) = if account.platform == "moltbook" {
+                // Results by source tag. Providers that implement RecentPosts
+                // (Moltbook, Typefully, Upload-Post, Meta, Reddit) are read
+                // live — they carry engagement where the platform exposes it.
+                // Everything else falls back to the fabric's own published
+                // records, which carry no engagement.
+                let stats_skipped = self.digest.skip_stats_for.contains(&id);
+                let (tag_posts, engagement_note) = if stats_skipped {
+                    (
+                        crate::social_digest::posts_from_records(&records, &id),
+                        Some("this platform's provider reports no engagement".to_string()),
+                    )
+                } else {
                     match tokio::time::timeout(
                         Duration::from_secs(40),
                         self.publisher.read(&account, ReadKind::RecentPosts, json!({"limit": 300})),
                     )
                     .await
                     {
-                        Ok(Ok(v)) => (crate::social_digest::posts_from_recent(&v), None),
-                        Ok(Err(e)) => (Vec::new(), Some(format!("posts not readable: {e}"))),
-                        Err(_) => (Vec::new(), Some("posts read timed out".to_string())),
+                        Ok(Ok(v)) => {
+                            let posts = crate::social_digest::posts_from_recent(&v);
+                            if posts.is_empty() {
+                                (
+                                    crate::social_digest::posts_from_records(&records, &id),
+                                    Some("provider reported no recent posts".to_string()),
+                                )
+                            } else {
+                                (posts, None)
+                            }
+                        }
+                        Ok(Err(e)) => (
+                            crate::social_digest::posts_from_records(&records, &id),
+                            Some(format!("posts not readable: {e}")),
+                        ),
+                        Err(_) => (
+                            crate::social_digest::posts_from_records(&records, &id),
+                            Some("posts read timed out".to_string()),
+                        ),
                     }
-                } else {
-                    (
-                        crate::social_digest::posts_from_records(&records, &id),
-                        Some("this platform's provider reports no engagement".to_string()),
-                    )
                 };
                 let (tag_rows, untagged_recent) = crate::social_digest::tag_rows(&tag_posts, since);
                 let tags = crate::social_digest::AccountTags {
@@ -1000,6 +1031,7 @@ mod tests {
                 provider: None,
                 label: None,
                 credential_ref: "DEFINITELY_UNSET_SOCIAL_TEST_KEY".into(),
+                credential_refs: HashMap::new(),
                 credential_fields: HashMap::new(),
                 policy: None,
                 disabled: false,
@@ -1272,6 +1304,30 @@ mod sentinel_tests {
     }
 
     #[test]
+    fn per_provider_credential_ref_wins_over_the_account_default() {
+        let mut account = SocialAccount {
+            id: "x".into(),
+            platform: "x".into(),
+            provider: None,
+            label: None,
+            credential_ref: "BUFFER_API_KEY".into(),
+            credential_refs: HashMap::from([
+                ("typefully".to_string(), "TYPEFULLY_API_KEY".to_string()),
+                ("upload-post".to_string(), "UPLOAD_POST_API_KEY".to_string()),
+            ]),
+            credential_fields: HashMap::new(),
+            policy: None,
+            disabled: false,
+        };
+        assert_eq!(credential_env_name(&account, "buffer"), "BUFFER_API_KEY");
+        assert_eq!(credential_env_name(&account, "typefully"), "TYPEFULLY_API_KEY");
+        assert_eq!(credential_env_name(&account, "upload-post"), "UPLOAD_POST_API_KEY");
+        assert_eq!(credential_env_name(&account, "zernio"), "BUFFER_API_KEY");
+        account.credential_refs.clear();
+        assert_eq!(credential_env_name(&account, "typefully"), "BUFFER_API_KEY");
+    }
+
+    #[test]
     fn build_refuses_to_start_without_sentinel_config() {
         let cfg = SocialConfig {
             accounts: vec![t3rnel_social::SocialAccount {
@@ -1280,6 +1336,7 @@ mod sentinel_tests {
                 provider: None,
                 label: None,
                 credential_ref: "K".into(),
+                credential_refs: Default::default(),
                 credential_fields: Default::default(),
                 policy: None,
                 disabled: false,

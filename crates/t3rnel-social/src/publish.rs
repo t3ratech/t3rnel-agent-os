@@ -69,7 +69,10 @@ pub struct Publisher {
 /// [`Credential`]. Implemented by the kernel over its secret store.
 #[async_trait::async_trait]
 pub trait CredentialResolver: Send + Sync {
-    async fn resolve(&self, account: &SocialAccount) -> SocialResult<Credential>;
+    /// `provider_id` is the provider about to be called: an account routed
+    /// through several providers resolves a different secret per provider
+    /// (`account.credential_refs`), falling back to `credential_ref`.
+    async fn resolve(&self, account: &SocialAccount, provider_id: &str) -> SocialResult<Credential>;
 }
 
 /// Map-backed resolver for tests.
@@ -93,7 +96,7 @@ impl MapCredentials {
 
 #[async_trait::async_trait]
 impl CredentialResolver for MapCredentials {
-    async fn resolve(&self, account: &SocialAccount) -> SocialResult<Credential> {
+    async fn resolve(&self, account: &SocialAccount, _provider_id: &str) -> SocialResult<Credential> {
         self.secrets.get(&account.credential_ref).cloned().ok_or_else(|| {
             SocialError::MissingCredential(
                 account.id.clone(),
@@ -332,7 +335,11 @@ impl Publisher {
                 continue;
             }
 
-            let credential = match self.credentials.resolve(&request.account).await {
+            let credential = match self
+                .credentials
+                .resolve(&request.account, provider.identifier())
+                .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     // Never skip a provider silently: the attempt is recorded
@@ -546,18 +553,31 @@ impl Publisher {
         kind: ReadKind,
         query: Value,
     ) -> SocialResult<Value> {
+        // Reads fail over across route candidates: the first provider may not
+        // implement the kind (or may be out of quota) while a later one does.
         let candidates = self.registry.candidates(account, &self.routes);
-        let provider = candidates
-            .into_iter()
-            .next()
-            .ok_or_else(|| SocialError::ProviderUnavailable(account.platform.clone()))?;
-        let credential = self.credentials.resolve(account).await?;
-        let out = provider.read(account, &credential, kind, query).await;
-        if let Err(e) = &out {
-            // Only a hard sign: a throttled read backs off, it does not stop posting.
-            self.note_failure(&account.id, e, false).await;
+        let mut last_err = SocialError::ProviderUnavailable(account.platform.clone());
+        for provider in candidates {
+            let credential = match self.credentials.resolve(account, provider.identifier()).await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+            match provider.read(account, &credential, kind, query.clone()).await {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    // InvalidConfig means "this provider lacks the kind" — skip
+                    // quietly. Real errors get a soft note (backs off, no halt).
+                    if !matches!(e, SocialError::InvalidConfig(_)) {
+                        self.note_failure(&account.id, &e, false).await;
+                    }
+                    last_err = e;
+                }
+            }
         }
-        out
+        Err(last_err)
     }
 
     /// Read through a specific provider — reconcile knows which provider
@@ -571,7 +591,7 @@ impl Publisher {
         query: Value,
     ) -> SocialResult<Value> {
         let provider = self.registry.get(provider_id)?;
-        let credential = self.credentials.resolve(account).await?;
+        let credential = self.credentials.resolve(account, provider.identifier()).await?;
         provider.read(account, &credential, kind, query).await
     }
 
@@ -599,7 +619,7 @@ impl Publisher {
                 return Err(SocialError::Refused(format!("account halted: {}", h.reason)));
             }
         }
-        let credential = self.credentials.resolve(account).await?;
+        let credential = self.credentials.resolve(account, provider.identifier()).await?;
         let out = provider.act(account, &credential, kind, payload).await;
         if let Err(e) = &out {
             self.note_failure(&account.id, e, true).await;
@@ -688,6 +708,7 @@ mod tests {
             provider: None,
             label: None,
             credential_ref: "K".into(),
+            credential_refs: std::collections::HashMap::new(),
             credential_fields: std::collections::HashMap::new(),
             policy: None,
             disabled: false,

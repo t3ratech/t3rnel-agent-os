@@ -472,6 +472,63 @@ impl SocialProvider for ZernioProvider {
             ReadKind::CommentedPosts | ReadKind::PostComments | ReadKind::PostMetrics => {
                 self.engage_read(account, credential, kind, &query).await
             }
+            ReadKind::RecentPosts => {
+                // One call returns every post with its analytics — the digest's
+                // per-source engagement numbers for all Zernio platforms.
+                let base = Self::base(credential);
+                let account_id = self.resolve_account_id(credential, account).await?;
+                let limit = query.get("limit").and_then(Value::as_u64).unwrap_or(100).min(200);
+                let response = self
+                    .client
+                    .get(format!("{base}/analytics"))
+                    .query(&[("accountId", account_id)])
+                    .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+                    .send()
+                    .await?;
+                let status = response.status().as_u16();
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse().ok());
+                let body: Value = response.json().await.unwrap_or(Value::Null);
+                if !(200..300).contains(&status) {
+                    return Err(crate::providers::zernio_engage::api_error(
+                        status, &body, retry_after, false,
+                    ));
+                }
+                let posts = body
+                    .get("posts")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(limit as usize)
+                    .filter_map(|p| {
+                        let at = p
+                            .get("publishedAt")
+                            .or_else(|| p.get("scheduledFor"))
+                            .and_then(Value::as_str)?;
+                        let a = p.get("analytics").cloned().unwrap_or(Value::Null);
+                        let num = |keys: &[&str]| -> Option<u64> {
+                            keys.iter()
+                                .find_map(|k| a.get(*k).and_then(Value::as_u64))
+                        };
+                        let mut out = json!({
+                            "text": p.get("content").and_then(Value::as_str).unwrap_or(""),
+                            "created_at": at,
+                        });
+                        if let Some(c) = num(&["comments", "replies"]) {
+                            out["comments"] = json!(c);
+                        }
+                        if let Some(l) = num(&["likes", "reactions", "upvotes"]) {
+                            out["upvotes"] = json!(l);
+                        }
+                        Some(out)
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"posts": posts}))
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "zernio does not implement {kind:?}"
             ))),
