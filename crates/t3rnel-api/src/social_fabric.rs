@@ -633,6 +633,10 @@ post {post_id} on {platform} as {account_id}")
                 }
             }
 
+            // One deliverable per account per sweep: a backlog drained after
+            // an outage must not burst the platform — the next record waits
+            // for the following tick (and any spacing policy) instead.
+            let mut seen_accounts = std::collections::HashSet::new();
             for record in records {
                 let Some(content_json) = record.content_json.clone() else {
                     continue;
@@ -640,6 +644,9 @@ post {post_id} on {platform} as {account_id}")
                 let Some(account) = self.accounts.get(&record.account_id).cloned() else {
                     continue;
                 };
+                if !seen_accounts.insert(record.account_id.clone()) {
+                    continue;
+                }
                 let Ok(content) = serde_json::from_value::<PostContent>(content_json) else {
                     tracing::warn!(destination = %record.id, "social scheduler: corrupt content_json");
                     continue;

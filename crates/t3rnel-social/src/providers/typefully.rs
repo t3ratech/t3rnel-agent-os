@@ -69,6 +69,15 @@ impl TypefullyProvider {
             if status.as_u16() == 429 {
                 return Err(SocialError::RateLimited(60));
             }
+            // Plan/quota exhaustion is provider-scoped — the account is fine,
+            // Typefully just cannot serve until the allowance resets. As a
+            // PlatformError the "Payment Required" wording earns the whole
+            // account a hard halt; ProviderUnavailable fails over instead.
+            if status.as_u16() == 402 || message.contains("MONETIZATION_ERROR") {
+                return Err(SocialError::ProviderUnavailable(format!(
+                    "typefully quota/plan exhausted HTTP {status}: {message}"
+                )));
+            }
             if status.as_u16() == 401
                 || (status.as_u16() == 403 && !Self::is_policy_rejection(&message))
             {
@@ -324,6 +333,17 @@ impl SocialProvider for TypefullyProvider {
         if status == 429 {
             return Some(SocialError::RateLimited(60));
         }
+        // Plan/quota exhaustion is provider-scoped — the X account is fine,
+        // Typefully just cannot serve until the allowance resets or the plan
+        // is upgraded. `ProviderUnavailable` fails over to the next provider
+        // (Upload-Post) without halting the account; a PlatformError carrying
+        // "payment required" would earn a hard halt and stop the chain.
+        if status == 402 || body.contains("MONETIZATION_ERROR") {
+            return Some(SocialError::ProviderUnavailable(format!(
+                "typefully quota/plan exhausted (HTTP {status}): {}",
+                body.chars().take(300).collect::<String>()
+            )));
+        }
         if status == 401
             || (status == 403 && !Self::is_policy_rejection(body))
         {
@@ -346,5 +366,27 @@ mod tests {
         assert!(TypefullyProvider::is_policy_rejection(body));
         assert!(!TypefullyProvider::is_policy_rejection("invalid or expired token"));
         assert!(!TypefullyProvider::is_policy_rejection("forbidden"));
+    }
+
+    #[test]
+    fn quota_402_is_provider_unavailable_not_a_platform_error() {
+        let p = TypefullyProvider::new();
+        let body = r#"{"code":"MONETIZATION_ERROR","message":"Upgrade to publish more than 10 posts per month"}"#;
+        match p.classify_error(402, body) {
+            Some(SocialError::ProviderUnavailable(m)) => {
+                assert!(m.contains("quota"), "{m}");
+            }
+            other => panic!("expected ProviderUnavailable, got {other:?}"),
+        }
+        // The wording alone must trigger it even if the status differs.
+        assert!(matches!(
+            p.classify_error(400, body),
+            Some(SocialError::ProviderUnavailable(_))
+        ));
+        // A genuine auth failure is untouched.
+        assert!(matches!(
+            p.classify_error(401, "bad key"),
+            Some(SocialError::AuthFailed(_))
+        ));
     }
 }

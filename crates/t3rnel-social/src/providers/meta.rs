@@ -22,7 +22,7 @@ use crate::error::{SocialError, SocialResult};
 use crate::provider::{
     Credential, MediaSource, PostContent, PostResult, PublishOutcome, SocialProvider,
 };
-use crate::types::{ReadKind, SocialAccount};
+use crate::types::{ActKind, ReadKind, SocialAccount};
 
 const BASE: &str = "https://graph.facebook.com/v21.0";
 const THREADS_BASE: &str = "https://graph.threads.net";
@@ -32,6 +32,10 @@ const THREADS_REFRESH_WITHIN_SECS: i64 = 14 * 24 * 3600;
 const THREADS_MIN_REFRESH_AGE_SECS: i64 = 24 * 3600;
 /// Per-post insights calls are one request each; cap the fan-out.
 const THREADS_INSIGHTS_POSTS: usize = 30;
+/// Threads has no "posts with comments" edge: each recent thread is probed
+/// for replies, capped so one inbox poll stays cheap.
+const THREADS_COMMENT_SCAN_POSTS: usize = 15;
+const THREADS_COMMENT_SCAN_REPLIES: usize = 10;
 
 /// Platforms this transport covers.
 pub const PLATFORMS: &[&str] = &["facebook", "instagram", "threads"];
@@ -52,6 +56,26 @@ struct ThreadsTokenState {
     expires_at: Option<i64>,
     #[serde(default)]
     issued_at: Option<i64>,
+}
+
+/// A Meta call refused for a missing permission (`pages_read_user_content`,
+/// `threads_manage_replies`, `threads_read_replies`, …) is a configuration
+/// fact about that one call — downgrading it keeps a scope gap from halting
+/// the whole account. Real auth failures (bad/expired token, codes 190/102)
+/// still halt.
+fn downgrade_permission_error(e: SocialError) -> SocialError {
+    match &e {
+        SocialError::AuthFailed(msg)
+            if msg.contains("permission")
+                || msg.contains("scope")
+                || msg.contains("not allowed")
+                || msg.contains("(#200)")
+                || msg.contains("(#10)") =>
+        {
+            SocialError::InvalidConfig(format!("meta permission missing: {msg}"))
+        }
+        _ => e,
+    }
 }
 
 pub struct MetaProvider {
@@ -488,7 +512,7 @@ impl SocialProvider for MetaProvider {
         account: &SocialAccount,
         credential: &Credential,
         kind: ReadKind,
-        _query: Value,
+        query: Value,
     ) -> SocialResult<Value> {
         match kind {
             ReadKind::RecentPosts => {
@@ -666,8 +690,459 @@ impl SocialProvider for MetaProvider {
                 }
                 Ok(out)
             }
+            ReadKind::CommentedPosts => {
+                let threads_cred;
+                let (credential, base) = if account.platform == "threads" {
+                    threads_cred = self.threads_credential(account, credential).await?;
+                    (&threads_cred, THREADS_BASE)
+                } else {
+                    (credential, BASE)
+                };
+                let target = Self::target_id(account, credential)?.to_string();
+                match account.platform.as_str() {
+                    "facebook" => {
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{target}/posts"),
+                                &[(
+                                    "fields",
+                                    "id,message,created_time,permalink_url,likes.summary(true).limit(0),comments.summary(true).limit(0)",
+                                ), ("limit", "25")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let posts: Vec<Value> = payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|p| {
+                                let count = p
+                                    .pointer("/comments/summary/total_count")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                if count == 0 {
+                                    return None;
+                                }
+                                Some(json!({
+                                    "id": p.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "comment_count": count,
+                                    "like_count": p.pointer("/likes/summary/total_count").cloned().unwrap_or(Value::Null),
+                                    "permalink": p.get("permalink_url").cloned().unwrap_or(Value::Null),
+                                    "created": p.get("created_time").cloned().unwrap_or(Value::Null),
+                                    "text": p.get("message").and_then(Value::as_str).map(|t| t.chars().take(280).collect::<String>()),
+                                }))
+                            })
+                            .collect();
+                        Ok(json!({"posts": posts}))
+                    }
+                    "threads" => {
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{target}/threads"),
+                                &[("fields", "id,text,timestamp,permalink"), ("limit", "25")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let mut posts = Vec::new();
+                        for p in payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .take(THREADS_COMMENT_SCAN_POSTS)
+                        {
+                            let id = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            if id.is_empty() {
+                                continue;
+                            }
+                            // One cheap probe per thread: does it have replies?
+                            let lim = THREADS_COMMENT_SCAN_REPLIES.to_string();
+                            let replies = self
+                                .get(
+                                    base,
+                                    credential,
+                                    &format!("/{id}/replies"),
+                                    &[("fields", "id"), ("limit", lim.as_str())],
+                                )
+                                .await;
+                            let count = match replies {
+                                Ok(r) => r
+                                    .get("data")
+                                    .and_then(Value::as_array)
+                                    .map(|a| a.len() as u64)
+                                    .unwrap_or(0),
+                                // A permission error on one probe must not sink
+                                // the whole scan — skip this thread.
+                                Err(_) => continue,
+                            };
+                            if count == 0 {
+                                continue;
+                            }
+                            posts.push(json!({
+                                "id": id,
+                                "comment_count": count,
+                                "permalink": p.get("permalink").cloned().unwrap_or(Value::Null),
+                                "created": p.get("timestamp").cloned().unwrap_or(Value::Null),
+                                "text": p.get("text").and_then(Value::as_str).map(|t| t.chars().take(280).collect::<String>()),
+                            }));
+                        }
+                        Ok(json!({"posts": posts}))
+                    }
+                    other => Err(SocialError::InvalidConfig(format!(
+                        "meta does not implement commented_posts for {other}"
+                    ))),
+                }
+            }
+            ReadKind::PostComments => {
+                let threads_cred;
+                let (credential, base) = if account.platform == "threads" {
+                    threads_cred = self.threads_credential(account, credential).await?;
+                    (&threads_cred, THREADS_BASE)
+                } else {
+                    (credential, BASE)
+                };
+                let target = Self::target_id(account, credential)?.to_string();
+                let post_id = query
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                match account.platform.as_str() {
+                    "facebook" => {
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{post_id}/comments"),
+                                &[(
+                                    "fields",
+                                    "id,message,created_time,from{id,name,username},like_count,comments.limit(10){id,message,created_time,from{id,name,username},like_count}",
+                                ), ("limit", "50")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let comments: Vec<Value> = payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| {
+                                let from = c.get("from").cloned().unwrap_or(Value::Null);
+                                let ours = from.get("id").and_then(Value::as_str) == Some(target.as_str());
+                                let replies: Vec<Value> = c
+                                    .pointer("/comments/data")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|r| {
+                                        let rf = r.get("from").cloned().unwrap_or(Value::Null);
+                                        json!({
+                                            "id": r.get("id").and_then(Value::as_str).unwrap_or(""),
+                                            "text": r.get("message").and_then(Value::as_str).unwrap_or(""),
+                                            "created": r.get("created_time").cloned().unwrap_or(Value::Null),
+                                            "author": rf.get("username").or_else(|| rf.get("name")).cloned().unwrap_or(Value::Null),
+                                            "is_owner": rf.get("id").and_then(Value::as_str) == Some(target.as_str()),
+                                        })
+                                    })
+                                    .collect();
+                                json!({
+                                    "id": c.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "text": c.get("message").and_then(Value::as_str).unwrap_or(""),
+                                    "created": c.get("created_time").cloned().unwrap_or(Value::Null),
+                                    "author_id": from.get("id").cloned().unwrap_or(Value::Null),
+                                    "author": from.get("username").or_else(|| from.get("name")).cloned().unwrap_or(Value::Null),
+                                    "is_owner": ours,
+                                    "likes": c.get("like_count").and_then(Value::as_u64).unwrap_or(0),
+                                    "reply_count": replies.len() as u64,
+                                    "answered_by_us": replies.iter().any(|r| r.get("is_owner").and_then(Value::as_bool) == Some(true)),
+                                    "replies": replies,
+                                    "replies_complete": true,
+                                    "can_reply": !ours,
+                                    "url": Value::Null,
+                                })
+                            })
+                            .collect();
+                        Ok(json!({"comments": comments}))
+                    }
+                    "threads" => {
+                        // The conversation edge returns every reply flattened,
+                        // oldest first, each carrying `replied_to`. Top-level
+                        // comments are the ones pointing at the post itself.
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{post_id}/conversation"),
+                                &[(
+                                    "fields",
+                                    "id,text,timestamp,username,permalink,is_reply_owned_by_me,replied_to",
+                                ), ("reverse", "false"), ("limit", "100")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let rows = payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let id_of = |r: &Value| r.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        // `replied_to` arrives as `{"id": ...}` on the
+                        // conversation edge (a bare string on some edges) —
+                        // accept both.
+                        let parent_of = |r: &Value| {
+                            r.get("replied_to")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(str::to_string)
+                                        .or_else(|| v.get("id").and_then(Value::as_str).map(str::to_string))
+                                })
+                                .unwrap_or_default()
+                        };
+                        let all_ids: std::collections::HashSet<String> =
+                            rows.iter().map(id_of).collect();
+                        let to_comment = |r: &Value| json!({
+                            "id": id_of(r),
+                            "text": r.get("text").and_then(Value::as_str).unwrap_or(""),
+                            "created": r.get("timestamp").cloned().unwrap_or(Value::Null),
+                            "author": r.get("username").cloned().unwrap_or(Value::Null),
+                            "is_owner": r.get("is_reply_owned_by_me").and_then(Value::as_bool).unwrap_or(false),
+                        });
+                        // Descendants of a top-level comment, chronological.
+                        let descendants = |root: &str| -> Vec<Value> {
+                            let mut out: Vec<Value> = rows
+                                .iter()
+                                .filter(|r| {
+                                    let mut cur = parent_of(r);
+                                    let mut hops = 0;
+                                    while !cur.is_empty() && hops < 20 {
+                                        if cur == root {
+                                            return true;
+                                        }
+                                        cur = rows
+                                            .iter()
+                                            .find(|p| id_of(p) == cur)
+                                            .map(parent_of)
+                                            .unwrap_or_default();
+                                        hops += 1;
+                                    }
+                                    false
+                                })
+                                .map(to_comment)
+                                .collect();
+                            out.sort_by_key(|c| {
+                                c.get("created").and_then(Value::as_str).unwrap_or("").to_string()
+                            });
+                            out
+                        };
+                        let comments: Vec<Value> = rows
+                            .iter()
+                            .filter(|r| {
+                                let parent = parent_of(r);
+                                parent == post_id || !all_ids.contains(&parent)
+                            })
+                            .map(|c| {
+                                let replies = descendants(&id_of(c));
+                                let is_owner = c
+                                    .get("is_reply_owned_by_me")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                json!({
+                                    "id": id_of(c),
+                                    "text": c.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    "created": c.get("timestamp").cloned().unwrap_or(Value::Null),
+                                    "author_id": Value::Null,
+                                    "author": c.get("username").cloned().unwrap_or(Value::Null),
+                                    "is_owner": is_owner,
+                                    "likes": Value::Null,
+                                    "reply_count": replies.len() as u64,
+                                    "answered_by_us": replies.iter().any(|r| r.get("is_owner").and_then(Value::as_bool) == Some(true)),
+                                    "replies": replies,
+                                    "replies_complete": true,
+                                    "can_reply": !is_owner,
+                                    "url": c.get("permalink").cloned().unwrap_or(Value::Null),
+                                })
+                            })
+                            .collect();
+                        Ok(json!({"comments": comments}))
+                    }
+                    other => Err(SocialError::InvalidConfig(format!(
+                        "meta does not implement post_comments for {other}"
+                    ))),
+                }
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "meta does not implement {kind:?}"
+            ))),
+        }
+    }
+
+    /// Comment/like acts on our own posts. Facebook replies attach to a
+    /// comment id (or the post when there is none); Threads replies go through
+    /// `reply_to_id` on the media-create edge and need the
+    /// `threads_manage_replies` permission — a missing scope is a config fact,
+    /// never a halt.
+    async fn act(
+        &self,
+        account: &SocialAccount,
+        credential: &Credential,
+        kind: ActKind,
+        payload: Value,
+    ) -> SocialResult<Value> {
+        let threads_cred;
+        let (credential, base) = if account.platform == "threads" {
+            threads_cred = self.threads_credential(account, credential).await?;
+            (&threads_cred, THREADS_BASE)
+        } else {
+            (credential, BASE)
+        };
+        let target = Self::target_id(account, credential)?.to_string();
+        let post_id = payload
+            .get("post_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let comment_id = payload
+            .get("comment_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match (account.platform.as_str(), kind) {
+            ("facebook", ActKind::Reply) => {
+                if message.is_empty() {
+                    return Err(SocialError::InvalidConfig("message required".into()));
+                }
+                // Reply under the comment when we have one, else comment on
+                // the post itself.
+                let edge = if comment_id.is_empty() { &post_id } else { &comment_id };
+                if edge.is_empty() {
+                    return Err(SocialError::InvalidConfig("post_id or comment_id required".into()));
+                }
+                let out = self
+                    .post_form(
+                        base,
+                        credential,
+                        &format!("/{edge}/comments"),
+                        vec![("message".into(), message)],
+                    )
+                    .await?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            ("facebook", ActKind::LikeComment) => {
+                if comment_id.is_empty() {
+                    return Err(SocialError::InvalidConfig("comment_id required".into()));
+                }
+                self.post_form(base, credential, &format!("/{comment_id}/likes"), vec![])
+                    .await?;
+                Ok(json!({"ok": true, "liked": true}))
+            }
+            ("facebook", ActKind::LikePost) => {
+                if post_id.is_empty() {
+                    return Err(SocialError::InvalidConfig("post_id required".into()));
+                }
+                self.post_form(base, credential, &format!("/{post_id}/likes"), vec![])
+                    .await?;
+                Ok(json!({"ok": true, "liked": true}))
+            }
+            ("facebook", ActKind::Comment) => {
+                let content = payload
+                    .get("content")
+                    .or_else(|| payload.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if content.is_empty() || post_id.is_empty() {
+                    return Err(SocialError::InvalidConfig(
+                        "post_id and content required".into(),
+                    ));
+                }
+                let out = self
+                    .post_form(
+                        base,
+                        credential,
+                        &format!("/{post_id}/comments"),
+                        vec![("message".into(), content)],
+                    )
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            ("threads", ActKind::Comment) => {
+                let content = payload
+                    .get("content")
+                    .or_else(|| payload.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if content.is_empty() || post_id.is_empty() {
+                    return Err(SocialError::InvalidConfig(
+                        "post_id and content required".into(),
+                    ));
+                }
+                let out = self
+                    .post_form(
+                        base,
+                        credential,
+                        &format!("/{target}/threads"),
+                        vec![
+                            ("media_type".into(), "TEXT".into()),
+                            ("text".into(), content),
+                            ("reply_to_id".into(), post_id.clone()),
+                        ],
+                    )
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            ("threads", ActKind::Reply) => {
+                if message.is_empty() {
+                    return Err(SocialError::InvalidConfig("message required".into()));
+                }
+                let parent = if comment_id.is_empty() { &post_id } else { &comment_id };
+                if parent.is_empty() {
+                    return Err(SocialError::InvalidConfig("post_id or comment_id required".into()));
+                }
+                let out = self
+                    .post_form(
+                        base,
+                        credential,
+                        &format!("/{target}/threads"),
+                        vec![
+                            ("media_type".into(), "TEXT".into()),
+                            ("text".into(), message),
+                            ("reply_to_id".into(), parent.clone()),
+                        ],
+                    )
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            (platform, kind) => Err(SocialError::InvalidConfig(format!(
+                "meta does not implement {kind:?} for {platform}"
             ))),
         }
     }
