@@ -688,6 +688,11 @@ impl SocialProvider for MetaProvider {
                     // Threads exposes no follower count on the user object.
                     _ => {}
                 }
+                // The handle, where the platform reports one — outbound
+                // engagement needs it to skip our own posts in search hits.
+                if let Some(u) = profile.get("username").and_then(Value::as_str) {
+                    out["username"] = json!(u);
+                }
                 Ok(out)
             }
             ReadKind::CommentedPosts => {
@@ -977,6 +982,67 @@ impl SocialProvider for MetaProvider {
                         "meta does not implement post_comments for {other}"
                     ))),
                 }
+            }
+            ReadKind::Search => {
+                // Threads keyword search is the only public discovery Meta
+                // exposes to us; facebook/instagram page tokens cannot browse.
+                if account.platform != "threads" {
+                    return Err(SocialError::InvalidConfig(format!(
+                        "meta does not implement search for {}",
+                        account.platform
+                    )));
+                }
+                let threads_cred = self.threads_credential(account, credential).await?;
+                let q = query.get("q").and_then(Value::as_str).unwrap_or("");
+                if q.is_empty() {
+                    return Err(SocialError::InvalidConfig("search q required".into()));
+                }
+                let search_type = query
+                    .get("search_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("RECENT");
+                let limit = query
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(25)
+                    .clamp(1, 100)
+                    .to_string();
+                let payload = self
+                    .get(
+                        THREADS_BASE,
+                        &threads_cred,
+                        "/keyword_search",
+                        &[
+                            ("q", q),
+                            ("search_type", search_type),
+                            (
+                                "fields",
+                                "id,text,media_type,permalink,timestamp,username,has_replies,is_quote_post,is_reply",
+                            ),
+                            ("limit", limit.as_str()),
+                        ],
+                    )
+                    .await?;
+                let posts: Vec<Value> = payload
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let at = p.get("timestamp").and_then(Value::as_str)?;
+                        Some(json!({
+                            "id": p.get("id").and_then(Value::as_str).unwrap_or(""),
+                            "text": p.get("text").and_then(Value::as_str).unwrap_or(""),
+                            "created_at": at.replacen("+0000", "+00:00", 1),
+                            "author": p.get("username").cloned().unwrap_or(Value::Null),
+                            "url": p.get("permalink").cloned().unwrap_or(Value::Null),
+                            "is_reply": p.get("is_reply").and_then(Value::as_bool).unwrap_or(false),
+                            "has_replies": p.get("has_replies").and_then(Value::as_bool).unwrap_or(false),
+                        }))
+                    })
+                    .collect();
+                Ok(json!({"posts": posts}))
             }
             _ => Err(SocialError::InvalidConfig(format!(
                 "meta does not implement {kind:?}"

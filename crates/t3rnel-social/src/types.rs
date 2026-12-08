@@ -109,6 +109,10 @@ pub enum ReadKind {
     Feed,
     /// The communities that exist (`limit`), as bare names.
     Communities,
+    /// Public post search (`q`, optional `search_type` TOP|RECENT, `limit`) —
+    /// discovery for outbound engagement. Only providers with a search API
+    /// implement it; results keep their platform ids so acts can target them.
+    Search,
 }
 
 /// What an act request does. Closed vocabulary; anything not listed is not

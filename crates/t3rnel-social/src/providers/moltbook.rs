@@ -293,8 +293,12 @@ impl MoltbookProvider {
     /// The model chain that reads challenges: `solver_models` is a
     /// comma-separated override; empty means the built-in list.
     fn solver_models(credential: &Credential) -> Vec<String> {
-        credential
-            .field("solver_models")
+        Self::model_list(credential.field("solver_models"))
+            .unwrap_or_else(solver::default_models)
+    }
+
+    fn model_list(field: Option<&str>) -> Option<Vec<String>> {
+        field
             .map(|s| {
                 s.split(',')
                     .map(str::trim)
@@ -303,7 +307,29 @@ impl MoltbookProvider {
                     .collect::<Vec<_>>()
             })
             .filter(|v: &Vec<String>| !v.is_empty())
-            .unwrap_or_else(solver::default_models)
+    }
+
+    /// A second solver endpoint tried only when the primary chain produces
+    /// no answer at all — the local proxy's free upstreams go down together,
+    /// so the fallback points somewhere independent (e.g. a direct provider
+    /// base URL). `solver_fallback_base` enables it;
+    /// `solver_fallback_models` overrides the model list (default: the same
+    /// `solver_models` chain); `solver_fallback_key_env` names an env var
+    /// holding the bearer key so the secret never sits in config.
+    fn solver_fallback(
+        credential: &Credential,
+    ) -> Option<(String, Vec<String>, Option<String>)> {
+        let base = credential.field("solver_fallback_base")?;
+        if base.trim().is_empty() {
+            return None;
+        }
+        let models = Self::model_list(credential.field("solver_fallback_models"))
+            .unwrap_or_else(|| Self::solver_models(credential));
+        let key = credential
+            .field("solver_fallback_key_env")
+            .and_then(|name| std::env::var(name.trim()).ok())
+            .filter(|k| !k.is_empty());
+        Some((base.trim_end_matches('/').to_string(), models, key))
     }
 
     fn auth(credential: &Credential) -> SocialResult<reqwest::header::HeaderValue> {
@@ -399,6 +425,22 @@ impl MoltbookProvider {
         model: &str,
         challenge: &str,
     ) -> Option<f64> {
+        self.ask_model_at(
+            &Self::llm_base(credential),
+            credential.field("llm_key"),
+            model,
+            challenge,
+        )
+        .await
+    }
+
+    async fn ask_model_at(
+        &self,
+        base: &str,
+        key: Option<&str>,
+        model: &str,
+        challenge: &str,
+    ) -> Option<f64> {
         let body = json!({
             "model": model,
             "temperature": 0.0,
@@ -407,11 +449,11 @@ impl MoltbookProvider {
         });
         let mut req = self
             .client
-            .post(format!("{}/chat/completions", Self::llm_base(credential)))
+            .post(format!("{base}/chat/completions"))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .json(&body)
             .timeout(MODEL_TIMEOUT);
-        if let Some(key) = credential.field("llm_key").filter(|k| !k.is_empty()) {
+        if let Some(key) = key.filter(|k| !k.is_empty()) {
             if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")) {
                 req = req.header(reqwest::header::AUTHORIZATION, value);
             }
@@ -452,7 +494,7 @@ impl MoltbookProvider {
         };
         let models = Self::solver_models(credential);
         let text = ch.text.clone();
-        let solved = solver::solve_challenge(
+        let mut solved = solver::solve_challenge(
             &ch.text,
             &models,
             |m| {
@@ -462,9 +504,36 @@ impl MoltbookProvider {
             SOLVE_BUDGET,
         )
         .await;
+        if solved.answer.is_none() {
+            if let Some((base, fb_models, fb_key)) = Self::solver_fallback(credential) {
+                let fb_text = ch.text.clone();
+                let fb_key = fb_key.as_deref();
+                let fb = solver::solve_challenge(
+                    &ch.text,
+                    &fb_models,
+                    |m| {
+                        let text = fb_text.clone();
+                        let base = base.clone();
+                        async move {
+                            self.ask_model_at(&base, fb_key, &m, &text).await
+                        }
+                    },
+                    SOLVE_BUDGET,
+                )
+                .await;
+                if fb.answer.is_some() {
+                    tracing::info!(
+                        votes = ?fb.votes,
+                        "moltbook challenge answered by fallback solver"
+                    );
+                    solved = fb;
+                }
+            }
+        }
         let Some(answer) = solved.answer else {
             tracing::warn!(
                 votes = ?solved.votes,
+                challenge = %ch.text.chars().take(220).collect::<String>(),
                 "moltbook challenge unanswered; abandoning post"
             );
             if let Some(id) = abandon_id {
