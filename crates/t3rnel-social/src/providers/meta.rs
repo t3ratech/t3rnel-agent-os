@@ -262,6 +262,17 @@ impl MetaProvider {
         Self::decode(response).await
     }
 
+    /// `DELETE /{object-id}` — Graph API deletes own content this way.
+    async fn del(&self, base: &str, credential: &Credential, path: &str) -> SocialResult<Value> {
+        let response = self
+            .client
+            .delete(format!("{base}{path}"))
+            .query(&[("access_token", credential.secret.as_str().to_string())])
+            .send()
+            .await?;
+        Self::decode(response).await
+    }
+
     async fn decode(response: reqwest::Response) -> SocialResult<Value> {
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
@@ -800,6 +811,41 @@ impl SocialProvider for MetaProvider {
                         }
                         Ok(json!({"posts": posts}))
                     }
+                    "instagram" => {
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{target}/media"),
+                                &[(
+                                    "fields",
+                                    "id,caption,timestamp,permalink,comments_count,like_count",
+                                ), ("limit", "25")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let posts: Vec<Value> = payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|p| {
+                                p.get("comments_count").and_then(Value::as_u64).unwrap_or(0) > 0
+                            })
+                            .map(|p| {
+                                json!({
+                                    "id": p.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "comment_count": p.get("comments_count").and_then(Value::as_u64).unwrap_or(0),
+                                    "like_count": p.get("like_count").and_then(Value::as_u64),
+                                    "permalink": p.get("permalink").cloned().unwrap_or(Value::Null),
+                                    "created": p.get("timestamp").cloned().unwrap_or(Value::Null),
+                                    "text": p.get("caption").and_then(Value::as_str).map(|t| t.chars().take(280).collect::<String>()),
+                                })
+                            })
+                            .collect();
+                        Ok(json!({"posts": posts}))
+                    }
                     other => Err(SocialError::InvalidConfig(format!(
                         "meta does not implement commented_posts for {other}"
                     ))),
@@ -978,10 +1024,159 @@ impl SocialProvider for MetaProvider {
                             .collect();
                         Ok(json!({"comments": comments}))
                     }
+                    "instagram" => {
+                        // Our handle, so our own comments are not answered
+                        // back at ourselves. One cheap profile read.
+                        let me = self
+                            .get(base, credential, &format!("/{target}"), &[("fields", "username")])
+                            .await
+                            .ok()
+                            .and_then(|v| {
+                                v.get("username")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            });
+                        let payload = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{post_id}/comments"),
+                                &[(
+                                    "fields",
+                                    "id,text,timestamp,username,like_count,replies.limit(10){id,text,timestamp,username,like_count}",
+                                ), ("limit", "50")],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        let comments: Vec<Value> = payload
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| {
+                                let author = c
+                                    .get("username")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let is_owner = me.as_deref() == Some(author.as_str());
+                                let replies: Vec<Value> = c
+                                    .pointer("/replies/data")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|r| {
+                                        let ra = r
+                                            .get("username")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        json!({
+                                            "id": r.get("id").and_then(Value::as_str).unwrap_or(""),
+                                            "text": r.get("text").and_then(Value::as_str).unwrap_or(""),
+                                            "created": r.get("timestamp").cloned().unwrap_or(Value::Null),
+                                            "author": Value::String(ra.to_string()),
+                                            "is_owner": me.as_deref() == Some(ra),
+                                        })
+                                    })
+                                    .collect();
+                                json!({
+                                    "id": c.get("id").and_then(Value::as_str).unwrap_or(""),
+                                    "text": c.get("text").and_then(Value::as_str).unwrap_or(""),
+                                    "created": c.get("timestamp").cloned().unwrap_or(Value::Null),
+                                    "author_id": Value::Null,
+                                    "author": Value::String(author),
+                                    "is_owner": is_owner,
+                                    "likes": c.get("like_count").and_then(Value::as_u64).unwrap_or(0),
+                                    "reply_count": replies.len() as u64,
+                                    "answered_by_us": replies.iter().any(|r| r.get("is_owner").and_then(Value::as_bool) == Some(true)),
+                                    "replies": replies,
+                                    "replies_complete": true,
+                                    "can_reply": !is_owner,
+                                    "url": Value::Null,
+                                })
+                            })
+                            .collect();
+                        Ok(json!({"comments": comments}))
+                    }
                     other => Err(SocialError::InvalidConfig(format!(
                         "meta does not implement post_comments for {other}"
                     ))),
                 }
+            }
+            ReadKind::PostMetrics => {
+                let threads_cred;
+                let (credential, base) = if account.platform == "threads" {
+                    threads_cred = self.threads_credential(account, credential).await?;
+                    (&threads_cred, THREADS_BASE)
+                } else {
+                    (credential, BASE)
+                };
+                let post_id = query
+                    .get("post_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("post_id required".into()))?;
+                let metric = match account.platform.as_str() {
+                    "instagram" => "reach,likes,comments,saved,shares",
+                    "threads" => "views,likes,replies,reposts,quotes",
+                    "facebook" => {
+                        // Page post insights need the post to be a Page post;
+                        // likes/comments counts come free on the object itself.
+                        let post = self
+                            .get(
+                                base,
+                                credential,
+                                &format!("/{post_id}"),
+                                &[(
+                                    "fields",
+                                    "likes.summary(true).limit(0),comments.summary(true).limit(0)",
+                                )],
+                            )
+                            .await
+                            .map_err(downgrade_permission_error)?;
+                        return Ok(json!({
+                            "likes": post.pointer("/likes/summary/total_count").cloned().unwrap_or(Value::Null),
+                            "comments": post.pointer("/comments/summary/total_count").cloned().unwrap_or(Value::Null),
+                            "views": Value::Null,
+                            "synced": true,
+                        }));
+                    }
+                    other => {
+                        return Err(SocialError::InvalidConfig(format!(
+                            "meta does not implement post_metrics for {other}"
+                        )))
+                    }
+                };
+                let insights = self
+                    .get(
+                        base,
+                        credential,
+                        &format!("/{post_id}/insights"),
+                        &[("metric", metric)],
+                    )
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                let metric_val = |name: &str| -> Option<u64> {
+                    insights
+                        .get("data")
+                        .and_then(Value::as_array)?
+                        .iter()
+                        .find(|m| m.get("name").and_then(Value::as_str) == Some(name))
+                        .and_then(|m| m.pointer("/values/0/value"))
+                        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
+                };
+                let comments = metric_val("comments").or_else(|| metric_val("replies"));
+                let likes = metric_val("likes");
+                let views = metric_val("reach")
+                    .or_else(|| metric_val("views"))
+                    .or_else(|| metric_val("impressions"));
+                Ok(json!({
+                    "likes": likes.map(|v| json!(v)).unwrap_or(Value::Null),
+                    "comments": comments.map(|v| json!(v)).unwrap_or(Value::Null),
+                    "views": views.map(|v| json!(v)).unwrap_or(Value::Null),
+                    "synced": true,
+                }))
             }
             ReadKind::Search => {
                 // Threads keyword search is the only public discovery Meta
@@ -1222,6 +1417,76 @@ impl SocialProvider for MetaProvider {
                     "ok": true,
                     "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
                 }))
+            }
+            ("instagram", ActKind::Reply) => {
+                if message.is_empty() {
+                    return Err(SocialError::InvalidConfig("message required".into()));
+                }
+                // Reply under the comment when we have one, else comment on
+                // the media itself.
+                let edge = if comment_id.is_empty() { &post_id } else { &comment_id };
+                if edge.is_empty() {
+                    return Err(SocialError::InvalidConfig("post_id or comment_id required".into()));
+                }
+                let path = if comment_id.is_empty() {
+                    format!("/{edge}/comments")
+                } else {
+                    format!("/{edge}/replies")
+                };
+                let out = self
+                    .post_form(base, credential, &path, vec![("message".into(), message)])
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            ("instagram", ActKind::Comment) => {
+                let content = payload
+                    .get("content")
+                    .or_else(|| payload.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if content.is_empty() || post_id.is_empty() {
+                    return Err(SocialError::InvalidConfig(
+                        "post_id and content required".into(),
+                    ));
+                }
+                let out = self
+                    .post_form(
+                        base,
+                        credential,
+                        &format!("/{post_id}/comments"),
+                        vec![("message".into(), content)],
+                    )
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({
+                    "ok": true,
+                    "comment_id": out.get("id").cloned().unwrap_or(Value::Null),
+                }))
+            }
+            ("instagram", ActKind::LikeComment) => {
+                if comment_id.is_empty() {
+                    return Err(SocialError::InvalidConfig("comment_id required".into()));
+                }
+                self.post_form(base, credential, &format!("/{comment_id}/likes"), vec![])
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({"ok": true, "liked": true}))
+            }
+            ("instagram", ActKind::DeleteOwn)
+            | ("threads", ActKind::DeleteOwn)
+            | ("facebook", ActKind::DeleteOwn) => {
+                if post_id.is_empty() {
+                    return Err(SocialError::InvalidConfig("post_id required".into()));
+                }
+                self.del(base, credential, &format!("/{post_id}"))
+                    .await
+                    .map_err(downgrade_permission_error)?;
+                Ok(json!({"ok": true, "deleted": true}))
             }
             (platform, kind) => Err(SocialError::InvalidConfig(format!(
                 "meta does not implement {kind:?} for {platform}"
