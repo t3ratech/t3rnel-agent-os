@@ -324,6 +324,23 @@ function rememberMedia(msg) {
   }
 }
 
+/** Bounded Map-backed CacheStore implementing Baileys' get/set/del/flushAll interface. */
+function makeCacheStore(maxEntries = 1000) {
+  const store = new Map();
+  return {
+    get: (key) => store.get(key),
+    set: (key, value) => {
+      if (store.has(key)) store.delete(key);
+      store.set(key, value);
+      if (store.size > maxEntries) {
+        store.delete(store.keys().next().value);
+      }
+    },
+    del: (key) => store.delete(key),
+    flushAll: () => store.clear(),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Baileys connection
 // ---------------------------------------------------------------------------
@@ -368,11 +385,11 @@ async function startConnection() {
     markOnlineOnConnect: false,
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
-    msgRetryCounterCache: new Map(),
+    msgRetryCounterCache: makeCacheStore(),
     // rc14 retry-path caches: recent-message cache + placeholder resend both
     // target the same "waiting for this message" placeholder family.
     enableRecentMessageCache: true,
-    placeholderResendCache: new Map(),
+    placeholderResendCache: makeCacheStore(),
     // Message-retry requests resolve against our recent-send store — Baileys
     // documents getMessage as the fix for "waiting for this message" on the
     // recipient's side when our outbound send needs re-encrypting.

@@ -2916,6 +2916,48 @@ impl T3rnelKernel {
         .await
     }
 
+    /// Run a single stateless text completion for a supervised plugin via the
+    /// kernel's default LLM driver.
+    pub async fn complete_text_for_plugin(
+        &self,
+        system: &str,
+        prompt: &str,
+        temperature: f32,
+        max_tokens: u32,
+    ) -> Result<(String, u32, u32), String> {
+        let model = self
+            .default_model_override
+            .read()
+            .unwrap()
+            .as_ref()
+            .map(|m| m.model.clone())
+            .unwrap_or_else(|| self.config.default_model.model.clone());
+        let req = t3rnel_runtime::llm_driver::CompletionRequest {
+            model,
+            messages: vec![t3rnel_types::message::Message::user(prompt)],
+            tools: Vec::new(),
+            max_tokens: if max_tokens == 0 { 1024 } else { max_tokens },
+            temperature,
+            system: if system.trim().is_empty() {
+                None
+            } else {
+                Some(system.to_string())
+            },
+            thinking: None,
+            reasoning_effort: None,
+        };
+        let resp = self
+            .default_driver
+            .complete(req)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok((
+            resp.text(),
+            resp.usage.input_tokens.min(u32::MAX as u64) as u32,
+            resp.usage.output_tokens.min(u32::MAX as u64) as u32,
+        ))
+    }
+
     /// Send a message with an optional kernel handle for inter-agent tools.
     pub async fn send_message_with_handle(
         &self,

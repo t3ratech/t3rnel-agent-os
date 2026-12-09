@@ -1007,19 +1007,42 @@ pub async fn agent_browser_tool(
             })),
         ),
         Err(error) => {
-            // Fall back to the daemon's own CDP transport when no extension is
-            // attached.
-            //
-            // The agent tool path in `tool_runner` has always done this; this
-            // HTTP route did not, so `./t3rnel-services --browser ...` and the
-            // WebBridge both hard-failed with 409 whenever the extension was
-            // unloaded, crashed, or simply not installed — taking every browser
-            // capability down with them. `BrowserManager` drives Chrome over
-            // CDP directly and needs no extension at all.
+            // When no Chrome extension WebSocket is attached to this daemon,
+            // route first through the shared `t3rnel-session` MCP bridge
+            // (auto-launched and reused with packaged Chrome in `auto` mode),
+            // and fall back to the daemon's own CDP transport only if needed.
             let extension_absent = error.contains("No Chrome extension browser bridge connected")
                 || error.contains("disconnected");
 
             if extension_absent {
+                let mut session_bridge_error: Option<String> = None;
+                match crate::session_bridge::execute_browser_tool(
+                    tool,
+                    &req.args,
+                    Duration::from_millis(timeout_ms),
+                )
+                .await
+                {
+                    Some(Ok(result)) => {
+                        return (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "agent_id": id,
+                                "resolved_agent_id": agent_id.to_string(),
+                                "ok": true,
+                                "provider": "t3rnel_session",
+                                "fallback_from": "chrome_extension",
+                                "result": result,
+                                "tool": tool,
+                            })),
+                        );
+                    }
+                    Some(Err(err)) => {
+                        session_bridge_error = Some(err);
+                    }
+                    None => {}
+                }
+
                 match browser_tool_via_cdp(&state, tool, &req.args, agent_id).await {
                     Some(Ok(result)) => {
                         return (
@@ -1047,18 +1070,32 @@ pub async fn agent_browser_tool(
                                 "ok": false,
                                 "provider": "cdp",
                                 "fallback_from": "chrome_extension",
-                                // Both failures are reported. Showing only the
-                                // CDP error would hide that the extension was
-                                // tried first and why it declined.
                                 "extension_error": error,
+                                "session_bridge_error": session_bridge_error,
                                 "error": cdp_error,
                                 "tool": tool,
                             })),
                         );
                     }
-                    // Tool has no CDP equivalent — fall through to the original
-                    // extension error rather than inventing a worse one.
-                    None => {}
+                    // Tool has no CDP equivalent — if `t3rnel_session` ran and
+                    // errored, surface that error instead of hiding it.
+                    None => {
+                        if let Some(session_err) = session_bridge_error {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(serde_json::json!({
+                                    "agent_id": id,
+                                    "resolved_agent_id": agent_id.to_string(),
+                                    "ok": false,
+                                    "provider": "t3rnel_session",
+                                    "fallback_from": "chrome_extension",
+                                    "extension_error": error,
+                                    "error": session_err,
+                                    "tool": tool,
+                                })),
+                            );
+                        }
+                    }
                 }
             }
 
@@ -11855,7 +11892,7 @@ async fn append_text_to_agent_session_by_id(
 pub async fn mcp_http(
     State(state): State<Arc<AppState>>,
     Json(request): Json<serde_json::Value>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     // Gather all available tools (builtin + skills + MCP)
     let mut tools = builtin_tool_definitions();
     {
@@ -11891,7 +11928,8 @@ pub async fn mcp_http(
                 "jsonrpc": "2.0",
                 "id": request.get("id").cloned(),
                 "error": {"code": -32602, "message": format!("Unknown tool: {tool_name}")}
-            }));
+            }))
+            .into_response();
         }
 
         // Snapshot skill registry before async call (RwLockReadGuard is !Send)
@@ -11941,12 +11979,17 @@ pub async fn mcp_http(
                 "content": [{"type": "text", "text": result.content}],
                 "isError": result.is_error,
             }
-        }));
+        }))
+        .into_response();
     }
 
     // For non-tools/call methods (initialize, tools/list, etc.), delegate to the handler
     let response = t3rnel_runtime::mcp_server::handle_mcp_request(&request, &tools).await;
-    Json(response)
+    // A notification has no response: Streamable HTTP answers it with 202 and no body.
+    if response.is_null() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    Json(response).into_response()
 }
 
 // ── Multi-Session Endpoints ─────────────────────────────────────────────

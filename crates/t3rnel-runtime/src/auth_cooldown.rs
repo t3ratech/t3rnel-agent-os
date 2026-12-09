@@ -171,6 +171,10 @@ pub fn breaker_key(provider: &str, model: &str) -> String {
 // Cooldown calculation
 // ---------------------------------------------------------------------------
 
+fn is_local_free_gateway(provider: &str) -> bool {
+    provider == "freellm" || provider.starts_with("freellm/") || provider.starts_with("freellm::")
+}
+
 /// Calculate cooldown duration based on error count and type.
 fn calculate_cooldown(config: &CooldownConfig, error_count: u32, is_billing: bool) -> Duration {
     if let Some(ref schedule) = config.custom_backoff {
@@ -187,6 +191,28 @@ fn calculate_cooldown(config: &CooldownConfig, error_count: u32, is_billing: boo
             * config.backoff_multiplier.powi(exponent as i32)) as u64;
         Duration::from_secs(secs.min(config.max_cooldown_secs))
     }
+}
+
+fn calculate_cooldown_for_provider(
+    config: &CooldownConfig,
+    provider: &str,
+    error_count: u32,
+    is_billing: bool,
+) -> Duration {
+    if is_local_free_gateway(provider) {
+        // Free local gateways hit transient burst 429s; never lock them out
+        // for 1h-48h via paid-API T3RNEL_RATE_LIMIT_BACKOFF or billing delays.
+        if config.base_cooldown_secs == 0 {
+            return Duration::ZERO;
+        }
+        let exponent = error_count.saturating_sub(1).min(3);
+        let secs = 15u64
+            .saturating_mul(1u64 << exponent)
+            .min(120)
+            .min(config.max_cooldown_secs.max(15));
+        return Duration::from_secs(secs);
+    }
+    calculate_cooldown(config, error_count, is_billing)
 }
 
 // ---------------------------------------------------------------------------
@@ -295,15 +321,21 @@ impl ProviderCooldown {
             state.window_start = Some(now);
         }
 
+        let effective_billing = is_billing && !is_local_free_gateway(provider);
         state.error_count = state.error_count.saturating_add(1);
         state.total_errors_in_window = state.total_errors_in_window.saturating_add(1);
-        state.is_billing = is_billing;
+        state.is_billing = effective_billing;
 
-        let cooldown = calculate_cooldown(&self.config, state.error_count, is_billing);
+        let cooldown = calculate_cooldown_for_provider(
+            &self.config,
+            provider,
+            state.error_count,
+            effective_billing,
+        );
         state.cooldown_start = Some(now);
         state.cooldown_duration = cooldown;
 
-        if is_billing {
+        if effective_billing {
             warn!(
                 provider,
                 error_count = state.error_count,
@@ -328,7 +360,12 @@ impl ProviderCooldown {
             // Probe failed -- extend cooldown by re-calculating with current error count.
             state.last_probe = Some(Instant::now());
             state.error_count = state.error_count.saturating_add(1);
-            let cooldown = calculate_cooldown(&self.config, state.error_count, state.is_billing);
+            let cooldown = calculate_cooldown_for_provider(
+                &self.config,
+                provider,
+                state.error_count,
+                state.is_billing,
+            );
             state.cooldown_start = Some(Instant::now());
             state.cooldown_duration = cooldown;
             warn!(
@@ -479,9 +516,15 @@ impl ProviderCooldown {
             .or_insert_with(ProviderState::new);
 
         let now = Instant::now();
+        let effective_billing = is_billing && !is_local_free_gateway(provider);
         state.error_count = state.error_count.saturating_add(1);
-        state.is_billing = is_billing;
-        let cooldown = calculate_cooldown(&self.config, state.error_count, is_billing);
+        state.is_billing = effective_billing;
+        let cooldown = calculate_cooldown_for_provider(
+            &self.config,
+            &key,
+            state.error_count,
+            effective_billing,
+        );
         state.cooldown_start = Some(now);
         state.cooldown_duration = cooldown;
 

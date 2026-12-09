@@ -508,6 +508,17 @@ pub enum AgentCategory {
     Creative,
     Monitoring,
     Testing,
+    Jobs,
+    Trading,
+    NftGeneration,
+    QuantitativeAnalysis,
+    AutonomousTrading,
+    Finance,
+    PersonalFinance,
+    BusinessResearch,
+    Marketing,
+    Sales,
+    MarketWatcher,
 }
 
 impl AgentCategory {
@@ -579,6 +590,17 @@ impl AgentCategory {
             Creative => "creative",
             Monitoring => "monitoring",
             Testing => "testing",
+            Jobs => "jobs",
+            Trading => "trading",
+            NftGeneration => "nft_generation",
+            QuantitativeAnalysis => "quantitative_analysis",
+            AutonomousTrading => "autonomous_trading",
+            Finance => "finance",
+            PersonalFinance => "personal_finance",
+            BusinessResearch => "business_research",
+            Marketing => "marketing",
+            Sales => "sales",
+            MarketWatcher => "market_watcher",
         }
     }
 
@@ -608,6 +630,7 @@ impl AgentCategory {
                 "docs" => Some(AgentCategory::Documentation),
                 "ops" => Some(AgentCategory::Operations),
                 "pm" => Some(AgentCategory::ProjectManagement),
+                "gamedevelopment" => Some(AgentCategory::Creative),
                 _ => None,
             })
     }
@@ -680,6 +703,17 @@ pub const ALL_CATEGORIES: &[AgentCategory] = {
         Creative,
         Monitoring,
         Testing,
+        Jobs,
+        Trading,
+        NftGeneration,
+        QuantitativeAnalysis,
+        AutonomousTrading,
+        Finance,
+        PersonalFinance,
+        BusinessResearch,
+        Marketing,
+        Sales,
+        MarketWatcher,
     ]
 };
 
@@ -1117,6 +1151,31 @@ mod health_tests {
                 serde_json::from_str(&json).expect("Failed to deserialize");
             assert_eq!(deserialized, pattern);
         }
+    }
+
+    #[test]
+    fn test_parse_lenient_template_categories() {
+        for raw in [
+            "jobs",
+            "trading",
+            "nft_generation",
+            "quantitative_analysis",
+            "autonomous_trading",
+            "finance",
+            "personal_finance",
+            "business_research",
+            "marketing",
+            "sales",
+            "market_watcher",
+        ] {
+            let parsed = AgentCategory::parse_lenient(raw)
+                .unwrap_or_else(|| panic!("category {raw} should parse"));
+            assert_eq!(parsed.as_str(), raw);
+        }
+        assert_eq!(
+            AgentCategory::parse_lenient("game-development"),
+            Some(AgentCategory::Creative)
+        );
     }
 
     #[test]

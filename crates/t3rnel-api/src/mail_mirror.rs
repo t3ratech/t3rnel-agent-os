@@ -464,42 +464,48 @@ fn neutralize_preserving_links(s: &str) -> String {
     // Our converter emits <url|label>; escape stray < and > that are not
     // part of a well-formed <…|…> or <http…> construct.
     let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            // Find matching '>' — accept if content looks like a link target.
-            if let Some(end) = s[i..].find('>') {
-                let inner = &s[i + 1..i + end];
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with('<') {
+            if rest.starts_with("<!channel>") {
+                out.push_str("&lt;!channel&gt;");
+                i += "<!channel>".len();
+            } else if rest.starts_with("<!here>") {
+                out.push_str("&lt;!here&gt;");
+                i += "<!here>".len();
+            } else if rest.starts_with("<!everyone>") {
+                out.push_str("&lt;!everyone&gt;");
+                i += "<!everyone>".len();
+            } else if rest.starts_with("<@") {
+                out.push_str("&lt;@");
+                i += "<@".len();
+            } else if let Some(end) = rest.find('>') {
+                // Find matching '>' — accept if content looks like a link target.
+                let inner = &rest[1..end];
                 let looks_like_link = inner.starts_with("http://")
                     || inner.starts_with("https://")
-                    || inner.contains('|') && (inner.starts_with("http") || !inner.contains(' '));
+                    || (inner.contains('|') && (inner.starts_with("http") || !inner.contains(' ')));
                 if looks_like_link && !inner.contains("<!") {
-                    out.push_str(&s[i..=i + end]);
+                    out.push_str(&rest[..=end]);
                     i += end + 1;
                     continue;
                 }
+                out.push_str("&lt;");
+                i += 1;
+            } else {
+                out.push_str("&lt;");
+                i += 1;
             }
-            out.push_str("&lt;");
-            i += 1;
-        } else if bytes[i] == b'>' {
+        } else if rest.starts_with('>') {
             out.push_str("&gt;");
             i += 1;
-        } else if s[i..].starts_with("<!channel>") {
-            out.push_str("&lt;!channel&gt;");
-            i += "<!channel>".len();
-        } else if s[i..].starts_with("<!here>") {
-            out.push_str("&lt;!here&gt;");
-            i += "<!here>".len();
-        } else if s[i..].starts_with("<!everyone>") {
-            out.push_str("&lt;!everyone&gt;");
-            i += "<!everyone>".len();
-        } else if s[i..].starts_with("<@") {
-            out.push_str("&lt;@");
-            i += 2;
+        } else if let Some(ch) = rest.chars().next() {
+            // Advance by UTF-8 char length so multi-byte punctuation/emoji never split mid-scalar.
+            out.push(ch);
+            i += ch.len_utf8();
         } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            break;
         }
     }
     out
@@ -523,10 +529,9 @@ fn extract_codes(haystack: &str) -> Vec<String> {
         if (w.starts_with("http://") || w.starts_with("https://"))
             && (lower.contains("verif") || lower.contains("token") || lower.contains("reset")
                 || lower.contains("magic") || lower.contains("confirm") || lower.contains("login"))
+            && !found.iter().any(|f| f == w)
         {
-            if !found.iter().any(|f| f == w) {
-                found.push(w.to_string());
-            }
+            found.push(w.to_string());
         }
     }
     // 4-8 digit codes near OTP keywords.
@@ -811,14 +816,12 @@ impl<'a> HtmlParser<'a> {
                     self.links.push((self.out.len(), extract_href(attrs)));
                 }
             }
-            "img" => {
-                if !closing && !is_tracking_pixel(attrs) {
-                    // Remote images are not inlined (images="link" policy);
-                    // alt text is kept as plain text when present.
-                    if let Some(alt) = extract_attr(attrs, "alt") {
-                        if !alt.trim().is_empty() {
-                            self.out.push_str(&format!("[image: {}]", escape_text(&alt)));
-                        }
+            "img" if !closing && !is_tracking_pixel(attrs) => {
+                // Remote images are not inlined (images="link" policy);
+                // alt text is kept as plain text when present.
+                if let Some(alt) = extract_attr(attrs, "alt") {
+                    if !alt.trim().is_empty() {
+                        self.out.push_str(&format!("[image: {}]", escape_text(&alt)));
                     }
                 }
             }
@@ -1007,12 +1010,12 @@ fn extract_attr(attrs: &str, name: &str) -> Option<String> {
     let idx = lower.find(&pat)?;
     let rest = &attrs[idx + pat.len()..];
     let rest = rest.trim_start();
-    if rest.starts_with('"') {
-        let end = rest[1..].find('"')?;
-        Some(rest[1..1 + end].to_string())
-    } else if rest.starts_with('\'') {
-        let end = rest[1..].find('\'')?;
-        Some(rest[1..1 + end].to_string())
+    if let Some(inner) = rest.strip_prefix('"') {
+        let end = inner.find('"')?;
+        Some(inner[..end].to_string())
+    } else if let Some(inner) = rest.strip_prefix('\'') {
+        let end = inner.find('\'')?;
+        Some(inner[..end].to_string())
     } else {
         let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         Some(rest[..end].to_string())
@@ -1141,5 +1144,22 @@ mod tests {
         assert!(!s.contains("<!channel>"));
         assert!(!s.contains("<@U1>"));
         assert!(!s.contains("<b>"));
+    }
+
+    #[test]
+    fn neutralize_preserving_links_handles_multibyte_utf8() {
+        let input = concat!(
+            "Summary \u{2014} update\u{200c} 🚀 ",
+            "<https://example.com/a|link \u{2014} label> ",
+            "<!channel> <@U123> <raw> end"
+        );
+        let out = neutralize_preserving_links(input);
+        assert!(out.contains('\u{2014}'), "{out}");
+        assert!(out.contains('\u{200c}'), "{out}");
+        assert!(out.contains("🚀"), "{out}");
+        assert!(out.contains("<https://example.com/a|link \u{2014} label>"), "{out}");
+        assert!(out.contains("&lt;!channel&gt;"), "{out}");
+        assert!(out.contains("&lt;@U123&gt;"), "{out}");
+        assert!(out.contains("&lt;raw&gt;"), "{out}");
     }
 }

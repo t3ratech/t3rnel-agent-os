@@ -140,6 +140,8 @@ const RATE_LIMIT_PATTERNS: &[&str] = &[
     "too many requests",
     "exceeded quota",
     "exceeded your quota",
+    "exceeded your current quota",
+    "current quota",
     "resource exhausted",
     "resource_exhausted",
     "quota exceeded",
@@ -307,15 +309,18 @@ pub fn classify_error(message: &str, status: Option<u16>) -> ClassifiedError {
         return build(LlmErrorCategory::ContextOverflow);
     }
 
-    // 2. Billing
-    if matches_any(&lower, BILLING_PATTERNS) {
-        return build(LlmErrorCategory::Billing);
+    // 2. Rate limit (checked before Billing so quota boilerplate mentioning
+    // "plan and billing details" without HTTP 402 classifies as retryable 429)
+    if status == Some(429) || matches_any(&lower, RATE_LIMIT_PATTERNS) {
+        return build(LlmErrorCategory::RateLimit);
     }
-    if status == Some(402) {
+
+    // 3. Billing
+    if status == Some(402) || matches_any(&lower, BILLING_PATTERNS) {
         return build(LlmErrorCategory::Billing);
     }
 
-    // 3. Auth
+    // 4. Auth
     if matches_any(&lower, AUTH_PATTERNS) {
         return build(LlmErrorCategory::Auth);
     }
@@ -324,14 +329,6 @@ pub fn classify_error(message: &str, status: Option<u16>) -> ClassifiedError {
     // redirect it to the general pipeline for non-auth 403s).
     if status == Some(401) {
         return build(LlmErrorCategory::Auth);
-    }
-
-    // 4. Rate limit
-    if matches_any(&lower, RATE_LIMIT_PATTERNS) {
-        return build(LlmErrorCategory::RateLimit);
-    }
-    if status == Some(429) {
-        return build(LlmErrorCategory::RateLimit);
     }
 
     // 5. Model not found
@@ -814,6 +811,14 @@ mod tests {
 
         let e = classify_error("insufficient credits", None);
         assert!(e.is_billing);
+
+        // OpenAI/Google quota+billing boilerplate without HTTP 402 must be RateLimit, not Billing
+        let e = classify_error(
+            "You exceeded your current quota, please check your plan and billing details",
+            None,
+        );
+        assert_eq!(e.category, LlmErrorCategory::RateLimit);
+        assert!(!e.is_billing);
     }
 
     #[test]

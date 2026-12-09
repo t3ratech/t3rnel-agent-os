@@ -21,6 +21,67 @@ use tracing::{info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+struct KernelLlmCompleter {
+    kernel: Arc<T3rnelKernel>,
+}
+
+#[async_trait::async_trait]
+impl t3rnel_runtime::plugin_grpc::LlmCompleter for KernelLlmCompleter {
+    async fn complete(
+        &self,
+        _plugin_id: &str,
+        prompt: &str,
+        system: &str,
+        _model_class: &str,
+        temperature: f64,
+        max_tokens: u32,
+    ) -> Result<(String, u32, u32), String> {
+        self.kernel
+            .complete_text_for_plugin(system, prompt, temperature as f32, max_tokens)
+            .await
+    }
+}
+
+struct KernelAgentDispatcher {
+    kernel: Arc<T3rnelKernel>,
+}
+
+#[async_trait::async_trait]
+impl t3rnel_runtime::plugin_grpc::AgentDispatcher for KernelAgentDispatcher {
+    async fn spawn(
+        &self,
+        plugin_id: &str,
+        agent_id: &str,
+        mission: &str,
+    ) -> Result<String, String> {
+        let target_id = if let Ok(id) = agent_id.parse::<t3rnel_types::agent::AgentId>() {
+            id
+        } else if let Some(entry) = self.kernel.registry.find_by_name(agent_id) {
+            entry.id
+        } else {
+            return Err(format!("unknown agent '{agent_id}'"));
+        };
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let kernel = self.kernel.clone();
+        let mission = mission.to_string();
+        let plugin_id = plugin_id.to_string();
+        let agent_label = agent_id.to_string();
+        let run_label = run_id.clone();
+        tokio::spawn(async move {
+            if let Err(e) = kernel.send_message(target_id, &mission).await {
+                tracing::warn!(
+                    plugin = %plugin_id,
+                    agent = %agent_label,
+                    run_id = %run_label,
+                    error = %e,
+                    "plugin agent dispatch failed"
+                );
+            }
+        });
+        Ok(run_id)
+    }
+}
+
 /// Daemon info written to `~/.t3rnel/daemon.json` so the CLI can find us.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct DaemonInfo {
@@ -59,7 +120,13 @@ pub async fn build_router(
             kernel.config.home_dir.clone(),
             kernel.config.plugin_dev_mode,
         )
-        .with_private_hosts(kernel.config.plugin_private_hosts.clone()),
+        .with_private_hosts(kernel.config.plugin_private_hosts.clone())
+        .with_llm(Arc::new(KernelLlmCompleter {
+            kernel: kernel.clone(),
+        }))
+        .with_agent_dispatcher(Arc::new(KernelAgentDispatcher {
+            kernel: kernel.clone(),
+        })),
     ));
 
     // Social transport fabric — built once from [social] config; the plugin
@@ -1229,6 +1296,28 @@ pub async fn build_router(
         supervisor.spawn_ticker();
         supervisor
     });
+    // Ensure daily morning briefing runs automatically from all registered plugin
+    // BriefingQuery sources whenever today's briefing has not been generated yet.
+    {
+        let briefing = conv_state.briefing.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(900));
+            loop {
+                tick.tick().await;
+                let today = chrono::Utc::now().date_naive();
+                let date_str = today.format("%Y-%m-%d").to_string();
+                let already = matches!(briefing.get(&date_str).await, Ok(Some(_)));
+                if !already {
+                    if let Err(e) = briefing.run().await {
+                        tracing::warn!(date = %date_str, error = %e, "scheduled plugin morning briefing failed");
+                    } else {
+                        tracing::info!(date = %date_str, "scheduled plugin morning briefing completed");
+                    }
+                }
+            }
+        });
+    }
     let plugin_router = crate::plugin_admin::router(
         plugin_mgr,
         plugin_supervisor,

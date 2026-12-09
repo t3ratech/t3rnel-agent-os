@@ -368,59 +368,90 @@ fn default_source() -> serde_json::Value {
     serde_json::json!("core")
 }
 
-fn parse_source(v: &serde_json::Value) -> Source {
-    match v {
-        serde_json::Value::String(s) => {
-            if let Some(rest) = s.strip_prefix("plugin:") {
-                Source::Plugin(rest.to_string())
-            } else if let Some(rest) = s.strip_prefix("agent:") {
-                Source::Agent(rest.to_string())
-            } else if let Some(rest) = s.strip_prefix("telemetry:") {
-                Source::Telemetry(rest.to_string())
-            } else {
-                Source::Core
-            }
-        }
-        serde_json::Value::Object(map) => {
-            let kind = map.get("type").and_then(|t| t.as_str()).unwrap_or("core");
-            let id = map.get("id").and_then(|t| t.as_str()).unwrap_or("");
-            match kind {
-                "plugin" => Source::Plugin(id.to_string()),
-                "agent" => Source::Agent(id.to_string()),
-                "telemetry" => Source::Telemetry(id.to_string()),
-                _ => Source::Core,
-            }
-        }
-        _ => Source::Core,
+/// Parse the `source` field. Unknown types and empty ids are refused rather
+/// than defaulted: an unrecognised source used to become `Core`, which is the
+/// most trusted origin there is.
+fn parse_source(v: &serde_json::Value) -> Result<Source, String> {
+    let (kind, id) = match v {
+        serde_json::Value::String(s) if s == "core" => return Ok(Source::Core),
+        serde_json::Value::String(s) => match s.split_once(':') {
+            Some((k, i)) => (k.to_string(), i.to_string()),
+            None => return Err(format!("source {s:?} is not \"core\" or \"<type>:<id>\"")),
+        },
+        serde_json::Value::Object(map) => (
+            map.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+            map.get("id").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+        ),
+        other => return Err(format!("source must be a string or object, got {other}")),
+    };
+    if kind == "core" {
+        return Ok(Source::Core);
     }
+    if id.trim().is_empty() {
+        return Err(format!("source type {kind:?} needs a non-empty id"));
+    }
+    match kind.as_str() {
+        "plugin" => Ok(Source::Plugin(id)),
+        "agent" => Ok(Source::Agent(id)),
+        "telemetry" => Ok(Source::Telemetry(id)),
+        _ => Err(format!("unknown source type {kind:?}")),
+    }
+}
+
+/// Turn a request into an envelope. Every optional field that is present must
+/// parse: an unknown `data_class` used to fall back to `public` (the lowest
+/// ceiling, so a sensitive message could reach a public destination), an
+/// unknown severity to `info` and an unknown trust to `plugin_authored`.
+fn envelope_from_request(req: NotifyRequest) -> Result<Envelope, String> {
+    if req.kind.trim().is_empty() {
+        return Err("kind must not be empty".into());
+    }
+    let mut env = Envelope::new(parse_source(&req.source)?, req.kind.clone());
+    if let Some(s) = req.severity.as_deref() {
+        env.severity = Severity::parse(s).ok_or_else(|| {
+            format!("unknown severity {s:?} (debug, info, warn, error, critical)")
+        })?;
+    }
+    if let Some(dc) = req.data_class.as_deref() {
+        env.data_class = DataClass::parse(dc).ok_or_else(|| {
+            format!(
+                "unknown data_class {dc:?} (public, plugin-private, personal, financial, credential-adjacent)"
+            )
+        })?;
+    }
+    env.trust = match req.trust.as_deref() {
+        None | Some("plugin") | Some("plugin_authored") => Trust::PluginAuthored,
+        Some("untrusted") => Trust::Untrusted,
+        Some("core") | Some("core_authored") => Trust::CoreAuthored,
+        Some(t) => {
+            return Err(format!(
+                "unknown trust {t:?} (untrusted, plugin_authored, core_authored)"
+            ))
+        }
+    };
+    env.title = req.title.unwrap_or_default();
+    env.body = req.body.unwrap_or_default();
+    env.links = req.links;
+    env.thread_key = req.thread_key;
+    env.payload_ref = req.payload_ref;
+    Ok(env)
 }
 
 pub async fn notify(
     State(state): State<ConversationsCoreState>,
     Json(req): Json<NotifyRequest>,
-) -> impl IntoResponse {
-    let mut env = Envelope::new(parse_source(&req.source), req.kind.clone());
-    env.severity = req
-        .severity
-        .as_deref()
-        .and_then(Severity::parse)
-        .unwrap_or(Severity::Info);
-    env.title = req.title.unwrap_or_default();
-    env.body = req.body.unwrap_or_default();
-    env.links = req.links;
-    if let Some(dc) = req.data_class.as_deref().and_then(DataClass::parse) {
-        env.data_class = dc;
+) -> axum::response::Response {
+    match envelope_from_request(req) {
+        Ok(env) => {
+            let out = state.service.emit(env).await;
+            (StatusCode::OK, Json(serde_json::json!(out))).into_response()
+        }
+        Err(error) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
     }
-    env.trust = match req.trust.as_deref() {
-        Some("untrusted") => Trust::Untrusted,
-        Some("core") | Some("core_authored") => Trust::CoreAuthored,
-        _ => Trust::PluginAuthored,
-    };
-    env.thread_key = req.thread_key;
-    env.payload_ref = req.payload_ref;
-
-    let out = state.service.emit(env).await;
-    (StatusCode::OK, Json(serde_json::json!(out)))
 }
 
 /// GET /api/conversations/outbox — outbox state counts + recent audit tail.
@@ -766,15 +797,65 @@ mod tests {
 
     #[test]
     fn parse_source_variants() {
-        assert!(matches!(parse_source(&serde_json::json!("core")), Source::Core));
+        assert!(matches!(parse_source(&serde_json::json!("core")), Ok(Source::Core)));
         assert!(matches!(
             parse_source(&serde_json::json!("plugin:org.t3rnel.social")),
-            Source::Plugin(p) if p == "org.t3rnel.social"
+            Ok(Source::Plugin(p)) if p == "org.t3rnel.social"
         ));
         assert!(matches!(
             parse_source(&serde_json::json!({"type":"agent","id":"triage"})),
-            Source::Agent(a) if a == "triage"
+            Ok(Source::Agent(a)) if a == "triage"
         ));
+        assert!(matches!(
+            parse_source(&serde_json::json!({"type":"core","id":"memory-notifications"})),
+            Ok(Source::Core)
+        ));
+    }
+
+    #[test]
+    fn unknown_sources_are_refused_not_promoted_to_core() {
+        for bad in [
+            serde_json::json!("whatever"),
+            serde_json::json!("generated:x"),
+            serde_json::json!({"type": "root", "id": "x"}),
+            serde_json::json!({"type": "plugin", "id": ""}),
+            serde_json::json!("telemetry:"),
+            serde_json::json!(7),
+        ] {
+            assert!(parse_source(&bad).is_err(), "{bad} must be refused");
+        }
+    }
+
+    fn req(extra: serde_json::Value) -> NotifyRequest {
+        let mut v = serde_json::json!({"kind": "ops.test", "source": "telemetry:t"});
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn unknown_field_values_are_refused_not_defaulted() {
+        // "internal" used to become Public: the lowest ceiling.
+        let e = envelope_from_request(req(serde_json::json!({"data_class": "internal"}))).unwrap_err();
+        assert!(e.contains("data_class"), "{e}");
+        assert!(envelope_from_request(req(serde_json::json!({"severity": "medium"}))).is_err());
+        assert!(envelope_from_request(req(serde_json::json!({"trust": "trusted"}))).is_err());
+        assert!(envelope_from_request(req(serde_json::json!({"kind": "  "}))).is_err());
+    }
+
+    #[test]
+    fn valid_requests_keep_their_values_and_absent_fields_default() {
+        let env = envelope_from_request(req(serde_json::json!({
+            "data_class": "financial", "severity": "warning", "trust": "untrusted"
+        })))
+        .unwrap();
+        assert_eq!(env.data_class, DataClass::Financial);
+        assert_eq!(env.severity, Severity::Warn);
+        assert_eq!(env.trust, Trust::Untrusted);
+        let plain = envelope_from_request(req(serde_json::json!({}))).unwrap();
+        assert_eq!(plain.severity, Severity::Info);
+        assert_eq!(plain.trust, Trust::PluginAuthored);
     }
 
     #[test]
