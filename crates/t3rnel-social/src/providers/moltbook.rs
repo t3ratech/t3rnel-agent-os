@@ -585,6 +585,17 @@ impl MoltbookProvider {
     /// The account's recent posts, newest first, following the platform's
     /// cursor (offset paging does nothing; the cursor works). `query.limit`
     /// caps how many are returned (default 100, at most 300).
+    /// The community a post belongs to. Moltbook's API nests it as
+    /// `submolt: {name: ...}` — reading only the flat keys silently yields
+    /// `null` for every post, which flattened community rotation into one.
+    fn post_community(p: &Value) -> Option<&str> {
+        p["submolt_name"]
+            .as_str()
+            .or_else(|| p["community"].as_str())
+            .or_else(|| p["submolt"].as_str())
+            .or_else(|| p.pointer("/submolt/name").and_then(Value::as_str))
+    }
+
     async fn recent_posts(&self, credential: &Credential, query: &Value) -> SocialResult<Value> {
         let want = query.get("limit").and_then(Value::as_u64).unwrap_or(100).min(300) as usize;
         let mut out: Vec<Value> = Vec::new();
@@ -607,9 +618,7 @@ impl MoltbookProvider {
                     "id": p["id"],
                     "text": p["content"],
                     "title": p["title"],
-                    "community": p["submolt_name"].as_str()
-                        .or_else(|| p["community"].as_str())
-                        .or_else(|| p["submolt"].as_str()),
+                    "community": Self::post_community(&p),
                     "created_at": p["created_at"],
                     "upvotes": p["upvotes"].as_u64().unwrap_or(0),
                     "comments": p["comment_count"].as_u64().unwrap_or(0),
@@ -1005,6 +1014,19 @@ mod tests {
         assert!(find_challenge(&done).is_none());
         assert!(find_challenge(&json!({"post": {"id": "p"}})).is_none());
         assert!(find_challenge(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn post_community_reads_the_nested_submolt_name() {
+        // The live API nests it: {"submolt": {"name": "general"}}. Reading only
+        // flat keys returned null for every post and flattened rotation.
+        let p = json!({"submolt": {"id": "x", "name": "general", "display_name": "General"}});
+        assert_eq!(MoltbookProvider::post_community(&p), Some("general"));
+        assert_eq!(
+            MoltbookProvider::post_community(&json!({"submolt_name": "m/mcp"})),
+            Some("m/mcp")
+        );
+        assert_eq!(MoltbookProvider::post_community(&json!({"id": "p"})), None);
     }
 
     #[test]
