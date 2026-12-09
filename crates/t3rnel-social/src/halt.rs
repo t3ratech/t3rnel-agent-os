@@ -89,6 +89,12 @@ const HARD_WORDS: &[&str] = &[
 pub fn classify(error: &SocialError, now: DateTime<Utc>, allow_cooling: bool) -> Option<Halt> {
     let hard = |reason: String| Halt { kind: HaltKind::Hard, reason, since: now, until: None };
     match error {
+        // Meta's "Application does not have permission for this action" means
+        // the token authenticated and one endpoint lacks a scope — a
+        // capability gap, never a rejected credential. Halting the account
+        // for it would stop posting and replies over a read the token was
+        // never granted.
+        SocialError::AuthFailed(m) if m.contains("does not have permission") => None,
         SocialError::AuthFailed(m) => Some(hard(format!("credentials or account rejected: {m}"))),
         SocialError::InsufficientScopes(m) => {
             Some(hard(format!("the connection lacks the permission it needs: {m}")))
@@ -222,6 +228,21 @@ mod tests {
             assert_eq!(h.kind, HaltKind::Hard, "{e}");
             assert!(h.until.is_none());
         }
+    }
+
+    #[test]
+    fn a_scope_error_is_a_capability_gap_not_a_rejected_credential() {
+        // Meta answers a missing OAuth scope with HTTP 403 "Application does
+        // not have permission for this action" — the token authenticated, so
+        // the account is healthy and must not be halted.
+        let e = SocialError::AuthFailed(
+            "meta HTTP 403: Application does not have permission for this action".into(),
+        );
+        assert!(classify(&e, now(), true).is_none());
+        assert!(classify(&e, now(), false).is_none());
+        // A genuine credential rejection on the same provider still halts.
+        let dead = SocialError::AuthFailed("meta auth error Some(190): session invalid".into());
+        assert_eq!(classify(&dead, now(), true).unwrap().kind, HaltKind::Hard);
     }
 
     #[test]

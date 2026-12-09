@@ -1007,7 +1007,7 @@ impl SocialProvider for MetaProvider {
                     .unwrap_or(25)
                     .clamp(1, 100)
                     .to_string();
-                let payload = self
+                let payload = match self
                     .get(
                         THREADS_BASE,
                         &threads_cred,
@@ -1022,7 +1022,23 @@ impl SocialProvider for MetaProvider {
                             ("limit", limit.as_str()),
                         ],
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(p) => p,
+                    // A missing threads_keyword_search scope is a capability
+                    // gap, not a rejected credential — the same token still
+                    // posts and replies. Report it as unimplemented so the
+                    // caller backs off instead of the fabric halting the
+                    // whole account on what looks like an auth failure.
+                    Err(SocialError::AuthFailed(m))
+                        if m.contains("does not have permission") =>
+                    {
+                        return Err(SocialError::InvalidConfig(format!(
+                            "meta does not implement search for threads: keyword_search scope not granted ({m})"
+                        )));
+                    }
+                    Err(e) => return Err(e),
+                };
                 let posts: Vec<Value> = payload
                     .get("data")
                     .and_then(Value::as_array)
