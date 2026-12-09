@@ -236,16 +236,10 @@ fn handle_message(backend: &McpBackend, msg: &Value) -> Option<Value> {
 
     match method {
         "initialize" => {
-            // Negotiate the protocol: echo the client's version when it is one we
-            // implement, cap at the newest we support, floor at 2024-11-05.
-            let requested = msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05");
-            let protocol_version = if requested >= "2025-06-18" {
-                "2025-06-18"
-            } else if requested >= "2024-11-05" {
-                requested
-            } else {
-                "2024-11-05"
-            };
+            // Shared negotiation (same logic as the daemon's /mcp endpoint).
+            let protocol_version = t3rnel_runtime::mcp_server::negotiate_protocol_version(
+                msg["params"]["protocolVersion"].as_str(),
+            );
             let result = json!({
                 "protocolVersion": protocol_version,
                 "capabilities": {

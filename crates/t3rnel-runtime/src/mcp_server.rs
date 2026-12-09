@@ -9,32 +9,22 @@
 use serde_json::json;
 use t3rnel_types::tool::ToolDefinition;
 
-/// MCP protocol version floor this server answers with.
-const PROTOCOL_VERSION: &str = "2024-11-05";
-/// Newest MCP revision this server implements; `initialize` negotiates up to it.
-const MAX_PROTOCOL_VERSION: &str = "2025-06-18";
+/// MCP revisions this server implements, oldest first.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
-/// Conservative tool hints derived from the tool name. `ToolDefinition` carries
-/// no annotation field, so the hints are inferred: read verbs are read-only and
-/// idempotent, destructive verbs are flagged, and anything that can reach the
-/// network is marked open-world. Unknown names get the safe middle ground.
-fn tool_annotations(name: &str) -> serde_json::Value {
-    let lower = name.to_ascii_lowercase();
-    let read_only = ["read", "get", "list", "search", "fetch", "find", "query", "status", "health", "describe", "show", "view"]
-        .iter()
-        .any(|v| lower.contains(v));
-    let destructive = ["delete", "remove", "drop", "write", "send", "pay", "charge", "transfer", "execute", "run", "submit", "create", "update", "set", "post", "put", "patch", "kill", "stop", "close", "open", "navigate", "click", "type", "fill", "screenshot", "record"]
-        .iter()
-        .any(|v| lower.contains(v));
-    let open_world = ["web", "http", "fetch", "search", "browse", "url", "net", "api", "remote", "download", "upload"]
-        .iter()
-        .any(|v| lower.contains(v));
-    json!({
-        "readOnlyHint": read_only,
-        "destructiveHint": !read_only && destructive,
-        "idempotentHint": read_only || lower.starts_with("get") || lower.starts_with("list") || lower.starts_with("search"),
-        "openWorldHint": open_world || !read_only,
-    })
+/// Pick the protocol version to answer `initialize` with.
+///
+/// Per the MCP lifecycle rules: answer with the client's version when this
+/// server supports it, otherwise with the latest version this server supports.
+/// A missing version is treated as the oldest revision, which predates the
+/// field being mandatory. Strings are matched exactly, never ordered, so a
+/// made-up date is not echoed back as though it were implemented.
+pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    let latest = SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.len() - 1];
+    match requested {
+        None => SUPPORTED_PROTOCOL_VERSIONS[0],
+        Some(v) => SUPPORTED_PROTOCOL_VERSIONS.iter().copied().find(|s| *s == v).unwrap_or(latest),
+    }
 }
 
 /// Handle an incoming MCP JSON-RPC request and return a response.
@@ -45,21 +35,15 @@ pub async fn handle_mcp_request(
     request: &serde_json::Value,
     tools: &[ToolDefinition],
 ) -> serde_json::Value {
-    let method = request["method"].as_str().unwrap_or("");
     let id = request.get("id").cloned();
+    let Some(method) = request["method"].as_str().filter(|m| !m.is_empty()) else {
+        return make_error(id, -32600, "Invalid Request: missing method");
+    };
 
     match method {
         "initialize" => {
-            // Negotiate the protocol: echo the client's version when it is one we
-            // implement, cap at the newest we support, floor at 2024-11-05.
-            let requested = request["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION);
-            let protocol_version = if requested >= MAX_PROTOCOL_VERSION {
-                MAX_PROTOCOL_VERSION
-            } else if requested >= PROTOCOL_VERSION {
-                requested
-            } else {
-                PROTOCOL_VERSION
-            };
+            let protocol_version =
+                negotiate_protocol_version(request["params"]["protocolVersion"].as_str());
             make_response(
                 id,
                 json!({
@@ -74,10 +58,10 @@ pub async fn handle_mcp_request(
                 }),
             )
         }
-        "notifications/initialized" => {
-            // Notification — no response needed
-            json!(null)
-        }
+        // Any `notifications/*` message is one-way: no response is sent.
+        m if m.starts_with("notifications/") => json!(null),
+        // Liveness check; the specification requires an empty result.
+        "ping" => make_response(id, json!({})),
         "tools/list" => {
             let tool_list: Vec<serde_json::Value> = tools
                 .iter()
@@ -86,7 +70,7 @@ pub async fn handle_mcp_request(
                         "name": t.name,
                         "description": t.description,
                         "inputSchema": t.input_schema,
-                        "annotations": tool_annotations(&t.name),
+                        "annotations": crate::tool_annotations::annotations_for(&t.name),
                     })
                 })
                 .collect();
@@ -215,7 +199,7 @@ mod tests {
         });
 
         let response = handle_mcp_request(&request, &tools).await;
-        assert_eq!(response["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(response["result"]["protocolVersion"], "2024-11-05");
         assert!(response["result"]["serverInfo"]["name"]
             .as_str()
             .unwrap()

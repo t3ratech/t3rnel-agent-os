@@ -76,6 +76,7 @@ pub mod str_utils;
 pub mod subprocess_sandbox;
 pub mod think_filter;
 pub mod tool_policy;
+pub mod tool_annotations;
 pub mod tool_runner;
 pub mod tts;
 pub mod web_cache;

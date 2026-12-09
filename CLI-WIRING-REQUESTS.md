@@ -1,4 +1,4 @@
-# CLI / server wiring requests (owner-reserved areas — do NOT edit crates/t3rnel-cli)
+# CLI / server wiring
 
 ## Plugin admin REST routes (9.7) — WIRED (server.rs)
 
@@ -36,7 +36,9 @@ canonical home path. Raw key material is never exposed. Mismatch →
 computes the fingerprint on the target machine (or the plugin author ships a
 per-customer manifest) and embeds it before signing.
 
-## CLI commands to add (crates/t3rnel-cli — owner reserved)
+## CLI plugin commands — DONE (`t3rnel plugin …`, crates/t3rnel-cli/src/plugin_cmd.rs)
+
+Implemented: install, list, update, rollback, remove, show, status, start, stop, restart, clear-quarantine. Still open: `run` and `dev` (below).
 
 - `t3rnel plugin install <path> [--dev]` → POST /api/plugins/install
 - `t3rnel plugin list` → GET /api/plugins
@@ -47,7 +49,7 @@ per-customer manifest) and embeds it before signing.
   `plugin_sandbox::scoped_argv` + `confined_command`
 - `t3rnel plugin dev <dir>` (9.8) → unsigned dev-mode install + watch
 
-## Plugin signing CLI commands to add (crates/t3rnel-cli — owner reserved)
+## Plugin signing CLI commands — DONE (`t3rnel plugin keygen|sign`)
 
 The signing pipeline exists as a LIBRARY (`t3rnel_runtime::plugin_sign`)
 plus `cargo run -p xtask -- plugin-keygen|plugin-sign` today; expose it in

@@ -109,7 +109,7 @@ Both fixes are **uncommitted** in their respective repos (public repo + private 
 | WhatsApp media download endpoint | **DONE (uncommitted, session 14)**: gateway `GET /media/:id` serves `downloadMediaMessage` bytes from a bounded 300-entry inbound media map; `WhatsAppAdapter::fetch_attachment` resolves `AttachmentRef` → bytes+mime, 404 → honest expired/unknown error; covered by `gateway_connect_send_poll_roundtrip` media assertions |
 | Business webhook `X-Hub-Signature-256` | **PARTIAL (uncommitted)**: `BusinessWebhookState::signature_valid` + `:app-secret` vault secret + fail-closed check in `wa_business_events` when configured; app-secret provisioning UX still open |
 | WhatsApp double-processing | gateway still forwards to agents directly AND adapter emits ConversationEvents — legacy path must be gated/retired |
-| `t3rnel plugin` CLI + inotify dev watcher | requested in `CLI-WIRING-REQUESTS.md` (owner-reserved `t3rnel-cli`) |
+| `t3rnel plugin` CLI + inotify dev watcher | `t3rnel plugin` CLI done; inotify dev watcher + `plugin run|dev` still open (`CLI-WIRING-REQUESTS.md`) |
 | audit findings F1, F2 | recommended fixes before scale-out (§3) |
 
 ## 8. Ship-readiness verdict

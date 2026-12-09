@@ -317,8 +317,6 @@ fn resolve_unit(source: &str) -> String {
     let s = source.strip_prefix("unit:").unwrap_or(source);
     if s.ends_with(".service") {
         s.to_string()
-    } else if s.contains('.') {
-        format!("{s}.service")
     } else {
         format!("{s}.service")
     }

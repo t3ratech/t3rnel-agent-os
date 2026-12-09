@@ -277,7 +277,7 @@ impl PendingStore {
             }
         }
         for requester in [&item.requested_by, &item.agent].into_iter().flatten() {
-            if requester == &principal || principal.ends_with(&format!(":{requester}")) {
+            if requester == principal || principal.ends_with(&format!(":{requester}")) {
                 return Err(format!("{principal} raised this ask and may not resolve it"));
             }
         }

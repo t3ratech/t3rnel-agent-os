@@ -186,8 +186,8 @@ State as of this session. The authoritative spec is
   overwrite refusal + load roundtrip, bad yaml/missing entry.
 - **xtask**: `cargo run -p xtask -- plugin-keygen --dir <dir>` and
   `plugin-sign --src <dir> --out <dir> --key <key> [--account-home <home>]`.
-  NOT in t3rnel-cli (owner-reserved) — CLI equivalents requested in
-  CLI-WIRING-REQUESTS.md.
+  CLI equivalents now exist as `t3rnel plugin keygen|sign` (see
+  CLI-WIRING-REQUESTS.md).
 - **Reference plugins signed as PIPELINE PROOF ONLY** (Python v0.1
   scaffolding — operator decided no Python plugins ship; these packages
   in `/mnt/ext4_work/scratch/plugin-proof/packages/` are NOT shippable):

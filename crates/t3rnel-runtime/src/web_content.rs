@@ -368,7 +368,8 @@ mod tests {
         let b2 = content_boundary("https://example.com/page");
         assert_eq!(b1, b2);
         assert!(b1.starts_with("EXTCONTENT_"));
-        assert_eq!(b1.len(), "EXTCONTENT_".len() + 12);
+        // Full SHA-512 hex (64 bytes → 128 chars) since the boundary hardening.
+        assert_eq!(b1.len(), "EXTCONTENT_".len() + 128);
     }
 
     #[test]

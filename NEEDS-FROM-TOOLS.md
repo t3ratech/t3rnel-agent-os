@@ -17,7 +17,7 @@ Verified against `proto/t3rnel/plugin/v1/plugin.proto`:
   are expected. Before freezing the contract either fix the names or add a
   `buf.yaml` lint exception list; do not silently ignore.
 - `buf breaking --against '.git#branch=main'` — still to run at freeze time
-  (needs a committed baseline; nothing committed yet per owner rule).
+  (needs a committed baseline; nothing committed yet).
 
 Still needed later (not blocking): `protoc-gen-es` for `buf.gen.yaml` TS
 client generation — check `which protoc-gen-es` before running `buf generate`.

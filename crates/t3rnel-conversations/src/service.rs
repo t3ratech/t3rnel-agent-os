@@ -897,7 +897,7 @@ mod tests {
             e.body = body.into();
             e
         };
-        let envs = vec![
+        let envs = [
             mk(
                 "unit:t3rnel-daemon.service: \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed",
                 "\u{1b}[2m2026-12-02T11:47:50Z\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m conversations: delivery failed dest=slack:#sys-alerts",

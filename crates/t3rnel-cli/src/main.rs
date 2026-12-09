@@ -8,6 +8,7 @@ mod bundled_agents;
 mod dotenv;
 mod launcher;
 mod mcp;
+mod plugin_cmd;
 pub mod progress;
 pub mod table;
 mod templates;
@@ -227,6 +228,9 @@ enum Commands {
     /// Manage scheduled jobs (list, create, delete, enable, disable) [*].
     #[command(subcommand)]
     Cron(CronCommands),
+    /// Manage plugins (install, update, rollback, start/stop, keygen, sign).
+    #[command(subcommand)]
+    Plugin(plugin_cmd::PluginCommands),
     /// List conversation sessions.
     Sessions {
         /// Optional agent name or ID to filter by.
@@ -1215,6 +1219,7 @@ fn main() {
             ApprovalsCommands::Approve { id } => cmd_approvals_respond(&id, true),
             ApprovalsCommands::Reject { id } => cmd_approvals_respond(&id, false),
         },
+        Some(Commands::Plugin(sub)) => plugin_cmd::run(sub),
         Some(Commands::Cron(sub)) => match sub {
             CronCommands::List { json } => cmd_cron_list(json),
             CronCommands::Create {
@@ -6426,6 +6431,7 @@ fn cmd_health(json: bool) {
 /// `t3rnel emit <kind>` — push an envelope into the conversations pipeline.
 /// This is the one-liner every producer (scripts, timers, plugins via the
 /// daemon, agents) uses to reach Slack/Discord/digests without holding tokens.
+#[allow(clippy::too_many_arguments)] // 1:1 with the clap `Emit` fields
 fn cmd_emit(
     kind: &str,
     title: Option<String>,

@@ -113,6 +113,17 @@ pub async fn auth(
     let credential_provided = api_token.is_some() || query_token_decoded.is_some();
     let api_key_trimmed = auth_state.api_key.trim().to_string();
 
+    // Zero-config mode trusts "this came from the same machine". That only holds
+    // for a direct local client: a web page using DNS rebinding, or a reverse
+    // proxy running on this host, also arrives from loopback. So in this mode
+    // the request must also claim to be local. With an api_key configured none
+    // of this is needed, because the caller must hold the key.
+    if api_key_trimmed.is_empty() && !auth_state.auth_enabled && !auth_state.allow_no_auth {
+        if let Err(reason) = check_direct_local_request(request.headers()) {
+            return forbidden(&auth_state, reason);
+        }
+    }
+
     // Public endpoints that don't require auth (dashboard needs these).
     // SECURITY: /api/agents is GET-only (listing). POST (spawn) requires auth.
     // SECURITY: Public endpoints are GET-only unless explicitly noted.
@@ -253,6 +264,86 @@ pub async fn auth(
     } else {
         auth_rejection(&auth_state, "missing_api_key")
     }
+}
+
+/// Host names a direct local client uses to reach this daemon.
+const LOCAL_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// The host part of a `host[:port]` authority, lower-cased, without a trailing dot.
+fn host_of_authority(authority: &str) -> String {
+    let a = authority.trim().to_ascii_lowercase();
+    let host = if let Some(rest) = a.strip_prefix('[') {
+        match rest.find(']') {
+            Some(i) => format!("[{}]", &rest[..i]),
+            None => a.clone(),
+        }
+    } else {
+        a.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| a.clone())
+    };
+    host.trim_end_matches('.').to_string()
+}
+
+fn is_local_authority(authority: &str) -> bool {
+    LOCAL_HOSTS.contains(&host_of_authority(authority).as_str())
+}
+
+/// Is this request, by its own headers, from a direct local client?
+///
+/// Rejects requests that name a non-local `Host` (DNS rebinding), carry a
+/// non-local `Origin` (cross-site requests), or were forwarded by a proxy
+/// (a same-host reverse proxy makes every remote client look like loopback).
+/// A missing `Host` or `Origin` is fine: plain local tools such as curl or the
+/// CLI send no `Origin`. `Origin: null` (Electron `file://`) and
+/// `vscode-webview://` are the two embedded clients the CORS layer already allows.
+pub(crate) fn check_direct_local_request(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), &'static str> {
+    for forwarded in ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"] {
+        if headers.contains_key(forwarded) {
+            return Err("proxied_request");
+        }
+    }
+    if let Some(host) = headers.get("host") {
+        let host = host.to_str().map_err(|_| "host_not_allowed")?;
+        if !is_local_authority(host) {
+            return Err("host_not_allowed");
+        }
+    }
+    if let Some(origin) = headers.get("origin") {
+        let origin = origin.to_str().map_err(|_| "origin_not_allowed")?;
+        let local_web_origin = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .map(|rest| is_local_authority(rest.split('/').next().unwrap_or("")))
+            .unwrap_or(false);
+        if !(origin == "null" || origin.starts_with("vscode-webview://") || local_web_origin) {
+            return Err("origin_not_allowed");
+        }
+    }
+    Ok(())
+}
+
+fn forbidden(auth_state: &AuthState, error: &str) -> Response<Body> {
+    if let Some(audit_log) = &auth_state.audit_log {
+        audit_log.record(
+            "system",
+            t3rnel_runtime::audit::AuditAction::AuthAttempt,
+            error,
+            "rejected",
+        );
+    }
+    let message = match error {
+        "host_not_allowed" => "The Host header is not a local name. With no api_key set the API only serves direct local clients; set api_key to serve other host names.",
+        "origin_not_allowed" => "The Origin header is not a local origin. With no api_key set the API refuses cross-site requests; set api_key to allow other origins.",
+        "proxied_request" => "The request was forwarded by a proxy. With no api_key set the API only serves direct local clients; set api_key before putting a proxy in front of it.",
+        other => other,
+    };
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .body(Body::from(
+            serde_json::json!({ "error": error, "message": message }).to_string(),
+        ))
+        .unwrap_or_default()
 }
 
 fn auth_rejection(auth_state: &AuthState, error: &str) -> Response<Body> {
@@ -420,6 +511,113 @@ mod tests {
         let app = router(auth_state_with_key("secret"));
         let resp = app.oneshot(req_from("127.0.0.1")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    fn req_with(ip: &str, headers: &[(&str, &str)]) -> Request<Body> {
+        let mut req = req_from(ip);
+        for (k, v) in headers {
+            req.headers_mut().insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        req
+    }
+
+    async fn status_for(state: AuthState, ip: &str, headers: &[(&str, &str)]) -> StatusCode {
+        router(state).oneshot(req_with(ip, headers)).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn zero_config_refuses_a_rebound_host() {
+        // DNS rebinding: the TCP peer is loopback but the page names its own host.
+        for host in ["evil.example.com", "evil.example.com:50051", "127.0.0.1.evil.com", "192.168.1.5:50051"] {
+            let got = status_for(auth_state_empty(), "127.0.0.1", &[("host", host)]).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "Host: {host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_config_accepts_every_local_spelling() {
+        for host in ["127.0.0.1:50051", "localhost:50051", "LOCALHOST", "localhost.", "[::1]:50051", "127.0.0.1"] {
+            let got = status_for(auth_state_empty(), "127.0.0.1", &[("host", host)]).await;
+            assert_eq!(got, StatusCode::OK, "Host: {host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_config_refuses_a_foreign_origin() {
+        for origin in [
+            "http://evil.example.com",
+            "https://evil.example.com:50051",
+            "http://127.0.0.1.evil.com",
+            "http://localhost@evil.com",
+            "http://evil.com/127.0.0.1",
+            "ftp://localhost",
+            "",
+        ] {
+            let got = status_for(auth_state_empty(), "127.0.0.1", &[("host", "127.0.0.1:50051"), ("origin", origin)]).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "Origin: {origin:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_config_accepts_local_and_embedded_origins() {
+        for origin in ["http://localhost:3000", "http://127.0.0.1:50051", "https://localhost", "null", "vscode-webview://abc123"] {
+            let got = status_for(auth_state_empty(), "127.0.0.1", &[("host", "127.0.0.1:50051"), ("origin", origin)]).await;
+            assert_eq!(got, StatusCode::OK, "Origin: {origin:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_config_refuses_proxied_requests() {
+        // A reverse proxy on this host makes every remote client look like loopback.
+        for header in ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"] {
+            let got = status_for(auth_state_empty(), "127.0.0.1", &[(header, "203.0.113.5")]).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_config_still_serves_clients_that_send_no_host_or_origin() {
+        // curl and the CLI over HTTP/1.0-style clients.
+        assert_eq!(status_for(auth_state_empty(), "127.0.0.1", &[]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_configured_key_makes_host_and_origin_irrelevant() {
+        // The caller proves itself with the key, so a proxy or another host name is fine.
+        let addr: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/agents/1")
+            .header("authorization", "Bearer secret")
+            .header("host", "t3rnel.example.com")
+            .header("x-forwarded-for", "203.0.113.5")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(addr));
+        let resp = router(auth_state_with_key("secret")).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn allow_no_auth_opts_out_of_the_host_check() {
+        let mut s = auth_state_empty();
+        s.allow_no_auth = true;
+        assert_eq!(status_for(s, "10.0.0.9", &[("host", "t3rnel.lan")]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_rejection_explains_what_to_do() {
+        let resp = router(auth_state_empty())
+            .oneshot(req_with("127.0.0.1", &[("host", "evil.example.com")]))
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"], "host_not_allowed");
+        assert!(v["message"].as_str().unwrap().contains("api_key"));
     }
 
     #[tokio::test]
