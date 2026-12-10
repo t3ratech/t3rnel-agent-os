@@ -42,7 +42,7 @@
 //! `settings.community` (alias `submolt`) carry what the old `Post` record
 //! carried; media is refused rather than silently dropped.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -322,27 +322,32 @@ impl MoltbookProvider {
             .filter(|v: &Vec<String>| !v.is_empty())
     }
 
-    /// A second solver endpoint tried only when the primary chain produces
-    /// no answer at all — the local proxy's free upstreams go down together,
-    /// so the fallback points somewhere independent (e.g. a direct provider
-    /// base URL). `solver_fallback_base` enables it;
-    /// `solver_fallback_models` overrides the model list (default: the same
-    /// `solver_models` chain); `solver_fallback_key_env` names an env var
-    /// holding the bearer key so the secret never sits in config.
-    fn solver_fallback(
+    /// Ordered fallback solver endpoints, tried when the primary chain
+    /// cannot corroborate its answer — the local proxy's free upstreams go
+    /// down together, so fallbacks point somewhere independent (e.g. a
+    /// direct provider base URL). `solver_fallback_base` enables the first;
+    /// `solver_fallback2_base` a second. `*_models` overrides the model
+    /// list (default: the same `solver_models` chain); `*_key_env` names an
+    /// env var holding the bearer key so the secret never sits in config.
+    fn solver_fallbacks(
         credential: &Credential,
-    ) -> Option<(String, Vec<String>, Option<String>)> {
-        let base = credential.field("solver_fallback_base")?;
-        if base.trim().is_empty() {
-            return None;
-        }
-        let models = Self::model_list(credential.field("solver_fallback_models"))
-            .unwrap_or_else(|| Self::solver_models(credential));
-        let key = credential
-            .field("solver_fallback_key_env")
-            .and_then(|name| std::env::var(name.trim()).ok())
-            .filter(|k| !k.is_empty());
-        Some((base.trim_end_matches('/').to_string(), models, key))
+    ) -> Vec<(String, Vec<String>, Option<String>)> {
+        ["solver_fallback", "solver_fallback2"]
+            .into_iter()
+            .filter_map(|slot| {
+                let base = credential.field(&format!("{slot}_base"))?;
+                if base.trim().is_empty() {
+                    return None;
+                }
+                let models = Self::model_list(credential.field(&format!("{slot}_models")))
+                    .unwrap_or_else(|| Self::solver_models(credential));
+                let key = credential
+                    .field(&format!("{slot}_key_env"))
+                    .and_then(|name| std::env::var(name.trim()).ok())
+                    .filter(|k| !k.is_empty());
+                Some((base.trim_end_matches('/').to_string(), models, key))
+            })
+            .collect()
     }
 
     fn auth(credential: &Credential) -> SocialResult<reqwest::header::HeaderValue> {
@@ -505,6 +510,10 @@ impl MoltbookProvider {
         let Some(ch) = find_challenge(created) else {
             return Ok(());
         };
+        // The whole solve+verify chain must land inside Moltbook's
+        // challenge window; every stage budgets against what is left.
+        let verify_started = Instant::now();
+        const VERIFY_WINDOW: Duration = Duration::from_secs(280);
         let models = Self::solver_models(credential);
         let text = ch.text.clone();
         let mut solved = solver::solve_challenge(
@@ -517,8 +526,16 @@ impl MoltbookProvider {
             SOLVE_BUDGET,
         )
         .await;
-        if solved.answer.is_none() {
-            if let Some((base, fb_models, fb_key)) = Self::solver_fallback(credential) {
+        // Fallbacks engage when the primary chain cannot vouch for its
+        // answer: no answer at all, or an answer no model corroborated
+        // (a lone rules guess loses on word problems).
+        let needs_fallback = solved.answer.is_none() || !solved.agreed;
+        if needs_fallback {
+            for (base, fb_models, fb_key) in Self::solver_fallbacks(credential) {
+                let left = VERIFY_WINDOW.saturating_sub(verify_started.elapsed());
+                if left < Duration::from_secs(10) {
+                    break;
+                }
                 let fb_text = ch.text.clone();
                 let fb_key = fb_key.as_deref();
                 let fb = solver::solve_challenge(
@@ -531,15 +548,23 @@ impl MoltbookProvider {
                             self.ask_model_at(&base, fb_key, &m, &text).await
                         }
                     },
-                    SOLVE_BUDGET,
+                    left.min(SOLVE_BUDGET),
                 )
                 .await;
-                if fb.answer.is_some() {
+                // Adopt when it improves on what we had: any answer beats
+                // none; an agreed answer replaces an uncorroborated guess.
+                let adopt = match (&solved.answer, &fb.answer) {
+                    (None, Some(_)) => true,
+                    (Some(_), Some(_)) => !solved.agreed && fb.agreed,
+                    _ => false,
+                };
+                if adopt {
                     tracing::info!(
                         votes = ?fb.votes,
                         "moltbook challenge answered by fallback solver"
                     );
                     solved = fb;
+                    break;
                 }
             }
         }
@@ -1195,6 +1220,37 @@ mod tests {
         // An empty override is the same as no override.
         assert_eq!(MoltbookProvider::model_list(Some(" , ")), None);
         assert_eq!(MoltbookProvider::pick_models(None, None), solver::default_models());
+    }
+
+    #[test]
+    fn fallback_slots_parse_in_order_and_resolve_their_key_env() {
+        // No slots configured: no fallbacks.
+        assert!(MoltbookProvider::solver_fallbacks(&Credential::new("k")).is_empty());
+        // A blank base disables its slot without affecting the other.
+        let cred = Credential::new("k")
+            .with_field("solver_fallback_base", "  ")
+            .with_field("solver_fallback2_base", "https://coarena.ai/api/v1/")
+            .with_field("solver_fallback2_models", "m-a, m-b")
+            .with_field("solver_fallback2_key_env", "T3RNEL_TEST_FB_KEY");
+        std::env::set_var("T3RNEL_TEST_FB_KEY", "sekret");
+        let fbs = MoltbookProvider::solver_fallbacks(&cred);
+        assert_eq!(fbs.len(), 1);
+        let (base, models, key) = &fbs[0];
+        assert_eq!(base, "https://coarena.ai/api/v1");
+        assert_eq!(models, &vec!["m-a".to_string(), "m-b".to_string()]);
+        assert_eq!(key.as_deref(), Some("sekret"));
+        std::env::remove_var("T3RNEL_TEST_FB_KEY");
+        // Both slots stay ordered; a missing models field inherits the
+        // primary solver chain.
+        let cred = Credential::new("k")
+            .with_field("solver_fallback_base", "https://a.example/v1")
+            .with_field("solver_fallback2_base", "https://b.example/v1");
+        let fbs = MoltbookProvider::solver_fallbacks(&cred);
+        assert_eq!(fbs.len(), 2);
+        assert_eq!(fbs[0].0, "https://a.example/v1");
+        assert_eq!(fbs[1].0, "https://b.example/v1");
+        // No *_models override: the slot inherits the primary solver chain.
+        assert_eq!(fbs[0].1, MoltbookProvider::solver_models(&cred));
     }
 
     #[test]
