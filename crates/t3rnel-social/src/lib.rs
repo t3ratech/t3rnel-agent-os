@@ -20,6 +20,7 @@ pub mod error;
 pub mod file_store;
 pub mod gate;
 pub mod halt;
+pub mod model_registry;
 pub mod net_guard;
 pub mod provider;
 pub mod providers;

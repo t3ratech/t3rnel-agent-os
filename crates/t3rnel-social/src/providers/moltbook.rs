@@ -34,8 +34,9 @@
 //!   when absent the request goes out unauthenticated, matching a local
 //!   gateway that needs none.
 //! * `solver_models` — comma-separated model chain for the challenge
-//!   ensemble; empty falls back to the built-in list (the old
-//!   `solver_models` config).
+//!   ensemble. When empty, the models Model Watch finds working for the
+//!   `moltbook_reader` role are used (`model_registry`), and the built-in
+//!   list only when the registry is missing or stale.
 //!
 //! Moltbook posts are text-only in this transport: `settings.title` and
 //! `settings.community` (alias `submolt`) carry what the old `Post` record
@@ -54,6 +55,8 @@ use crate::provider::{
 use crate::types::{ActKind, ReadKind, SocialAccount};
 
 const DEFAULT_BASE: &str = "https://www.moltbook.com/api/v1";
+/// The Model Watch role whose working models read challenges.
+const SOLVER_ROLE: &str = "moltbook_reader";
 const DEFAULT_LLM_BASE: &str = "http://127.0.0.1:3001/v1";
 /// Public post URL shape — the API origin is `…/api/v1`, the web page is not.
 const POST_URL_PREFIX: &str = "https://www.moltbook.com/post/";
@@ -290,11 +293,21 @@ impl MoltbookProvider {
             .to_string()
     }
 
-    /// The model chain that reads challenges: `solver_models` is a
-    /// comma-separated override; empty means the built-in list.
+    /// The model chain that reads challenges: the credential's `solver_models` (a comma-separated
+    /// override) wins; otherwise the models Model Watch currently finds working for the
+    /// `moltbook_reader` role; otherwise the built-in list.
     fn solver_models(credential: &Credential) -> Vec<String> {
-        Self::model_list(credential.field("solver_models"))
-            .unwrap_or_else(solver::default_models)
+        let own = Self::model_list(credential.field("solver_models"));
+        let registry = if own.is_some() {
+            None
+        } else {
+            crate::model_registry::usable(SOLVER_ROLE)
+        };
+        Self::pick_models(own, registry)
+    }
+
+    fn pick_models(own: Option<Vec<String>>, registry: Option<Vec<String>>) -> Vec<String> {
+        own.or(registry).unwrap_or_else(solver::default_models)
     }
 
     fn model_list(field: Option<&str>) -> Option<Vec<String>> {
@@ -1179,16 +1192,18 @@ mod tests {
             MoltbookProvider::solver_models(&cred),
             vec!["m1".to_string(), "m2".to_string(), "m3".to_string()]
         );
-        assert_eq!(
-            MoltbookProvider::solver_models(&Credential::new("k")),
-            solver::default_models()
-        );
         // An empty override is the same as no override.
-        let empty = Credential::new("k").with_field("solver_models", " , ");
-        assert_eq!(
-            MoltbookProvider::solver_models(&empty),
-            solver::default_models()
-        );
+        assert_eq!(MoltbookProvider::model_list(Some(" , ")), None);
+        assert_eq!(MoltbookProvider::pick_models(None, None), solver::default_models());
+    }
+
+    #[test]
+    fn the_registry_beats_the_builtin_list_and_the_field_beats_the_registry() {
+        let own = Some(vec!["mine".to_string()]);
+        let reg = Some(vec!["r1".to_string(), "r2".to_string()]);
+        assert_eq!(MoltbookProvider::pick_models(own.clone(), reg.clone()), vec!["mine".to_string()]);
+        assert_eq!(MoltbookProvider::pick_models(None, reg), vec!["r1".to_string(), "r2".to_string()]);
+        assert_eq!(MoltbookProvider::pick_models(None, None), solver::default_models());
     }
 
     #[test]

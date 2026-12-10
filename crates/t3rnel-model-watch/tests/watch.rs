@@ -16,6 +16,8 @@ struct Provider {
 fn answer(model: &str, body: &Value, embedding: bool) -> (StatusCode, Json<Value>) {
     match model {
         "retired" | "retired-embed" => (StatusCode::GONE, Json(json!({"detail": "The model 'retired' has reached its end of life and is no longer available."}))),
+        "flaky" => (StatusCode::BAD_GATEWAY, Json(json!({"error": "bad gateway"}))),
+        "shape" => (StatusCode::BAD_REQUEST, Json(json!({"errors": [{"message": "AiError: Bad input: Error: required properties at '/' are 'prompt'"}]}))),
         "missing" => (StatusCode::NOT_FOUND, Json(json!({"detail": "Function 'x': Not found for account"}))),
         "busy" => (StatusCode::TOO_MANY_REQUESTS, Json(json!({"detail": "slow down"}))),
         "asymmetric" if body.get("input_type").is_none() => {
@@ -140,6 +142,7 @@ fallback_chain = [
 
     let reg = mw::registry(&declared, &providers, &verdicts, &plan, 1);
     assert_eq!(reg["resolved"]["embeddings"]["model"], "live");
+    assert_eq!(reg["usable"]["embeddings"], json!(["live"]), "the retired one is not usable");
     assert_eq!(reg["resolved"]["coding"]["model"], "busy", "a busy model is still the first choice");
     assert!(!reg.to_string().contains("secret-value"), "a key never reaches the registry");
 }
@@ -193,4 +196,34 @@ async fn a_provider_with_a_working_embedding_model_is_not_searched() {
     let found = mw::discover_embeddings(&declared, &providers, &env, &verdicts, &plan, Duration::from_secs(5), 12).await;
     assert!(found.is_empty());
     assert_eq!(p.seen.lock().unwrap().len(), before, "no extra test calls were made");
+}
+
+#[tokio::test]
+async fn a_gateway_model_that_keeps_failing_is_replaced_in_its_role_and_the_operator_is_told() {
+    let (base, _) = provider().await;
+    let extra = format!("[providers.gw]\nbase_url = \"{base}/v1\"\napi_key_env = \"GW_KEY\"\n\n[roles.reader]\nmodels = [\n    {{ provider = \"gw\", model = \"flaky\" }},\n    {{ provider = \"gw\", model = \"live\" }},\n]\n");
+    let (providers, roles) = mw::parse_extra(&extra);
+    let env: HashMap<String, String> = [("GW_KEY".to_string(), "k".to_string())].into();
+    let mut previous: Option<Value> = None;
+    let mut messages = Vec::new();
+    for _ in 0..3 {
+        let v = mw::run_probes(mw::role_targets(&roles), &providers, &env, 2, Duration::from_secs(10), Duration::from_secs(5)).await;
+        assert_eq!(v[&("gw".to_string(), "flaky".to_string())].class, mw::Class::Other, "a 502 is not a retirement notice");
+        let mut reg = json!({"roles": {}, "resolved": {}, "usable": {}});
+        let plan = mw::Plan { role_switches: mw::extend_registry(&mut reg, &roles, &providers, &v, previous.as_ref()), ..Default::default() };
+        messages.push((reg["resolved"]["reader"]["model"].as_str().unwrap().to_string(), mw::notification(&plan)));
+        previous = Some(reg);
+    }
+    assert_eq!(messages[0], ("flaky".to_string(), None), "first run: failure one, and nothing to compare");
+    assert_eq!(messages[1].0, "live", "failure two in a row replaces it");
+    let said = messages[1].1.as_ref().unwrap();
+    assert!(said.contains("\"reader\" job now uses live instead of flaky (flaky: other, HTTP 502)"), "{said}");
+    assert_eq!(messages[2], ("live".to_string(), None), "and says nothing more while nothing changes");
+}
+
+#[tokio::test]
+async fn a_media_model_that_wants_another_request_shape_counts_as_alive() {
+    let (base, _) = provider().await;
+    let v = mw::probe(&reqwest::Client::new(), &format!("{base}/v1"), "k", "shape", mw::Kind::Chat).await;
+    assert_eq!(v.class, mw::Class::Reachable, "{v:?}");
 }

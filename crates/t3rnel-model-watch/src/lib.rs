@@ -35,6 +35,9 @@ pub enum Class {
     Auth,
     /// No answer at all.
     Network,
+    /// It answered, but complained about the shape of the request (an image, translation or
+    /// reranking model asked to chat). A retired model says so; this one is alive.
+    Reachable,
     /// Anything else.
     Other,
     /// Not tested (no key, unusable address, out of time).
@@ -65,6 +68,12 @@ const MISSING_WORDS: [&str; 6] = [
     "model not found",
     "no such model",
 ];
+const SHAPE_WORDS: [&str; 4] = [
+    "bad input",
+    "required properties",
+    "required property",
+    "unevaluated properties",
+];
 const MONEY_WORDS: [&str; 6] = [
     "insufficient",
     "quota",
@@ -91,6 +100,9 @@ pub fn classify(status: Option<u16>, body: &str) -> Class {
     }
     if status == 402 || MONEY_WORDS.iter().any(|w| b.contains(w)) {
         return Class::NoCredits;
+    }
+    if (status == 400 || status == 422) && SHAPE_WORDS.iter().any(|w| b.contains(w)) {
+        return Class::Reachable;
     }
     match status {
         429 => Class::RateLimited,
@@ -261,6 +273,65 @@ pub fn resolve_base(p: &Provider, env: &HashMap<String, String>) -> Result<Strin
     Ok(out)
 }
 
+/// A named job and the models that may serve it, most preferred first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    pub name: String,
+    pub models: Vec<(String, String)>,
+}
+
+/// Extra providers and roles from the operator's own watch file: the models Model Watch cannot
+/// learn from the engine's templates (a local gateway, a plugin's pinned readers).
+pub fn parse_extra(text: &str) -> (HashMap<String, Provider>, Vec<Role>) {
+    let mut providers = HashMap::new();
+    let mut roles = Vec::new();
+    let Ok(v) = text.parse::<toml::Table>() else {
+        return (providers, roles);
+    };
+    if let Some(toml::Value::Table(ps)) = v.get("providers") {
+        for (name, p) in ps {
+            let base = p.get("base_url").and_then(|b| b.as_str()).unwrap_or("");
+            let key = p.get("api_key_env").and_then(|b| b.as_str()).unwrap_or("");
+            if !base.is_empty() {
+                providers.insert(
+                    name.clone(),
+                    Provider {
+                        name: name.clone(),
+                        base_url: base.trim_end_matches('/').to_string(),
+                        key_env: key.to_string(),
+                    },
+                );
+            }
+        }
+    }
+    if let Some(toml::Value::Table(rs)) = v.get("roles") {
+        for (name, r) in rs {
+            let models = r
+                .get("models")
+                .and_then(|m| m.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| {
+                            Some((m.get("provider")?.as_str()?.to_string(), m.get("model")?.as_str()?.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            roles.push(Role { name: name.clone(), models });
+        }
+    }
+    (providers, roles)
+}
+
+/// The chat test calls the extra roles need.
+pub fn role_targets(roles: &[Role]) -> Vec<Target> {
+    let set: BTreeSet<Target> = roles
+        .iter()
+        .flat_map(|r| r.models.iter().map(|(p, m)| (p.clone(), m.clone(), Kind::Chat)))
+        .collect();
+    set.into_iter().collect()
+}
+
 /// One test call's result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
@@ -413,6 +484,16 @@ pub struct Switch {
     pub to: String,
 }
 
+/// The first working model of an extra role changed (or none is left: `to` is `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleSwitch {
+    pub role: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// What was seen of the model that stopped being first.
+    pub why: String,
+}
+
 /// What to change.
 #[derive(Debug, Default, Serialize)]
 pub struct Plan {
@@ -425,6 +506,8 @@ pub struct Plan {
     pub dead_chains: Vec<String>,
     /// Providers where nearly everything looks dead: the address or key scope is wrong, not the models.
     pub suspect_providers: Vec<String>,
+    /// Roles from the extra file whose first working model changed.
+    pub role_switches: Vec<RoleSwitch>,
     /// Working embedding models found by asking the provider what it has; put first in the chain.
     pub discovered: Vec<String>,
 }
@@ -558,7 +641,87 @@ pub fn registry(
         }
         roles.entry(cat.clone()).or_default().push(entry);
     }
-    serde_json::json!({"generated_at": now_unix, "roles": roles, "resolved": resolved})
+    // Every model of a role that still counts, in order: a consumer that wants a fallback chain reads this.
+    let usable: serde_json::Map<String, serde_json::Value> = roles
+        .iter()
+        .map(|(role, entries)| {
+            let names: Vec<_> = entries
+                .iter()
+                .filter(|e| e["status"] != serde_json::json!(Class::Gone) && e["status"] != serde_json::json!(Class::NotFound))
+                .filter_map(|e| e["model"].as_str().map(String::from))
+                .collect();
+            (role.clone(), serde_json::json!(names))
+        })
+        .collect();
+    serde_json::json!({"generated_at": now_unix, "roles": roles, "resolved": resolved, "usable": usable})
+}
+
+/// Whether a model counts against its role: permanent failures at once, anything else that keeps
+/// failing (a gateway answering 502) only after two runs in a row, so a blip changes nothing.
+fn failing(c: Class) -> bool {
+    !matches!(c, Class::Ok | Class::Reachable | Class::RateLimited | Class::Unprobed)
+}
+
+/// Add the extra roles to `reg`, carrying each model's failure streak over from `previous`, and
+/// report the roles whose first working model changed since then.
+pub fn extend_registry(
+    reg: &mut serde_json::Value,
+    roles: &[Role],
+    providers: &HashMap<String, Provider>,
+    verdicts: &Verdicts,
+    previous: Option<&serde_json::Value>,
+) -> Vec<RoleSwitch> {
+    let mut switches = Vec::new();
+    for role in roles {
+        let mut entries = Vec::new();
+        let mut usable_names: Vec<String> = Vec::new();
+        let mut first: Option<serde_json::Value> = None;
+        let mut why_not = Vec::new();
+        for (prov, model) in &role.models {
+            let v = verdicts.get(&(prov.clone(), model.clone()));
+            let class = v.map(|v| v.class).unwrap_or(Class::Unprobed);
+            let before = previous
+                .and_then(|p| p["roles"][&role.name].as_array())
+                .and_then(|a| a.iter().find(|e| e["provider"] == prov.as_str() && e["model"] == model.as_str()))
+                .and_then(|e| e["streak"].as_u64())
+                .unwrap_or(0);
+            let streak = if failing(class) { before + 1 } else { 0 };
+            let out = class.is_dead() || streak >= 2;
+            let p = providers.get(prov);
+            let entry = serde_json::json!({
+                "provider": prov, "model": model,
+                "base_url": p.map(|p| p.base_url.as_str()), "key_env": p.map(|p| p.key_env.as_str()),
+                "status": class, "streak": streak,
+            });
+            if out {
+                let name = format!("{class:?}").to_lowercase();
+                let what = match v.and_then(|v| v.status) {
+                    Some(s) => format!("{name}, HTTP {s}"),
+                    None => name,
+                };
+                why_not.push(format!("{model}: {what}"));
+            } else {
+                usable_names.push(model.clone());
+                if first.is_none() {
+                    first = Some(entry.clone());
+                }
+            }
+            entries.push(entry);
+        }
+        let was = previous.and_then(|p| p["resolved"][&role.name]["model"].as_str()).map(String::from);
+        let now = first.as_ref().and_then(|f| f["model"].as_str()).map(String::from);
+        if let Some(f) = first {
+            reg["resolved"][&role.name] = f;
+        } else if let Some(r) = reg["resolved"].as_object_mut() {
+            r.remove(&role.name);
+        }
+        reg["roles"][&role.name] = serde_json::Value::Array(entries);
+        reg["usable"][&role.name] = serde_json::json!(usable_names);
+        if was != now && (was.is_some() || now.is_none()) {
+            switches.push(RoleSwitch { role: role.name.clone(), from: was, to: now, why: why_not.first().cloned().unwrap_or_else(|| "no longer usable".into()) });
+        }
+    }
+    switches
 }
 
 /// What to tell the operator, in plain words; `None` when nothing changed or is wrong.
@@ -575,10 +738,17 @@ pub fn notification(plan: &Plan) -> Option<String> {
         lines.push(format!("\"{}\" now starts with {} instead of {}.", s.category, s.to, s.from));
         if s.category == "embeddings" {
             lines.push(
-                "The embedding model changed, so memory that was stored with the old one must be recomputed before \
-                 search is accurate again."
+                "The embedding model changed. Anything stored with the old one must be recomputed before searching \
+                 it is accurate again (nothing needs doing while no vectors are stored)."
                     .to_string(),
             );
+        }
+    }
+    for s in &plan.role_switches {
+        match (&s.from, &s.to) {
+            (Some(f), Some(t)) => lines.push(format!("The \"{}\" job now uses {t} instead of {f} ({}).", s.role, s.why)),
+            (_, None) => lines.push(format!("NO working model is left for the \"{}\" job ({}).", s.role, s.why)),
+            (None, Some(t)) => lines.push(format!("The \"{}\" job now uses {t}.", s.role)),
         }
     }
     if !plan.discovered.is_empty() {
@@ -902,5 +1072,90 @@ fallback_chain = [
     fn apply_with_nothing_to_prune_returns_the_file_unchanged() {
         assert_eq!(apply(SAMPLE, &BTreeSet::new()), SAMPLE);
         assert_eq!(apply("a\nb", &[1usize].into_iter().collect()), "a\n");
+    }
+
+    #[test]
+    fn a_model_that_complains_about_the_request_shape_is_alive_but_a_retired_one_never_is() {
+        let cf = "{\"errors\":[{\"message\":\"AiError: Bad input: Error: required properties at '/' are 'prompt'\"}]}";
+        assert_eq!(classify(Some(400), cf), Class::Reachable);
+        assert_eq!(classify(Some(400), "Additional or unevaluated properties '/messages' at '/' not allowed"), Class::Reachable);
+        let gone = "{\"errors\":[{\"message\":\"AiError: Model has been deprecated: @cf/x (Bad input)\"}]}";
+        assert_eq!(classify(Some(400), gone), Class::Gone, "a retirement notice wins over the shape words");
+        assert_eq!(classify(Some(500), cf), Class::Other, "only a 400/422 is a shape complaint");
+        assert!(!Class::Reachable.is_dead());
+    }
+
+    const EXTRA: &str = r#"
+[providers.gw]
+base_url = "http://127.0.0.1:3001/v1/"
+api_key_env = "GW_KEY"
+
+[roles.reader]
+models = [
+    { provider = "gw", model = "flaky" },
+    { provider = "gw", model = "good" },
+]
+"#;
+
+    #[test]
+    fn the_extra_file_declares_providers_and_ordered_roles() {
+        let (ps, roles) = parse_extra(EXTRA);
+        assert_eq!(ps["gw"].base_url, "http://127.0.0.1:3001/v1");
+        assert_eq!(roles, vec![Role { name: "reader".into(), models: vec![("gw".into(), "flaky".into()), ("gw".into(), "good".into())] }]);
+        assert_eq!(role_targets(&roles).len(), 2);
+        assert_eq!(parse_extra("not toml ][").1, vec![]);
+    }
+
+    fn run_roles(verdict: &[(&str, Class)], previous: Option<&serde_json::Value>) -> (serde_json::Value, Vec<RoleSwitch>) {
+        let (ps, roles) = parse_extra(EXTRA);
+        let vs: Verdicts = verdict.iter().map(|(m, c)| (("gw".to_string(), m.to_string()), v(*c))).collect();
+        let mut reg = serde_json::json!({"roles": {}, "resolved": {}, "usable": {}});
+        let sw = extend_registry(&mut reg, &roles, &ps, &vs, previous);
+        (reg, sw)
+    }
+
+    #[test]
+    fn a_blip_changes_nothing_but_two_failures_in_a_row_switch_the_role_and_say_why() {
+        let (r1, s1) = run_roles(&[("flaky", Class::Ok), ("good", Class::Ok)], None);
+        assert_eq!(r1["resolved"]["reader"]["model"], "flaky");
+        assert_eq!(r1["usable"]["reader"], serde_json::json!(["flaky", "good"]));
+        assert!(s1.is_empty(), "the first ever run announces nothing");
+        let (r2, s2) = run_roles(&[("flaky", Class::Other), ("good", Class::Ok)], Some(&r1));
+        assert_eq!(r2["resolved"]["reader"]["model"], "flaky", "one failure is a blip");
+        assert!(s2.is_empty());
+        let (r3, s3) = run_roles(&[("flaky", Class::Other), ("good", Class::Ok)], Some(&r2));
+        assert_eq!(r3["resolved"]["reader"]["model"], "good");
+        assert_eq!(r3["usable"]["reader"], serde_json::json!(["good"]), "a model that failed twice is not offered");
+        assert_eq!(s3, vec![RoleSwitch { role: "reader".into(), from: Some("flaky".into()), to: Some("good".into()), why: "flaky: other".into() }]);
+        let (r4, s4) = run_roles(&[("flaky", Class::Ok), ("good", Class::Ok)], Some(&r3));
+        assert_eq!(r4["resolved"]["reader"]["model"], "flaky", "it comes back as soon as it works");
+        assert_eq!(s4.len(), 1);
+    }
+
+    #[test]
+    fn a_permanent_failure_switches_at_once_and_losing_every_model_is_loud() {
+        let (r1, _) = run_roles(&[("flaky", Class::Ok), ("good", Class::Ok)], None);
+        let (r2, s2) = run_roles(&[("flaky", Class::Gone), ("good", Class::Ok)], Some(&r1));
+        assert_eq!(r2["resolved"]["reader"]["model"], "good");
+        assert_eq!(s2.len(), 1);
+        let (r3, s3) = run_roles(&[("flaky", Class::Gone), ("good", Class::NotFound)], Some(&r2));
+        assert!(r3["resolved"].get("reader").is_none());
+        assert_eq!(s3[0].to, None);
+        let plan = Plan { role_switches: s3, ..Plan::default() };
+        let msg = notification(&plan).unwrap();
+        assert!(msg.contains("NO working model is left for the \"reader\" job"), "{msg}");
+        let plan = Plan { role_switches: s2_for_message(), ..Plan::default() };
+        assert!(notification(&plan).unwrap().contains("The \"reader\" job now uses good instead of flaky"));
+    }
+
+    fn s2_for_message() -> Vec<RoleSwitch> {
+        vec![RoleSwitch { role: "reader".into(), from: Some("flaky".into()), to: Some("good".into()), why: "flaky: gone".into() }]
+    }
+
+    #[test]
+    fn a_busy_or_untested_model_is_not_held_against_its_role() {
+        let (r, s) = run_roles(&[("flaky", Class::RateLimited), ("good", Class::Unprobed)], None);
+        assert_eq!(r["resolved"]["reader"]["model"], "flaky");
+        assert!(s.is_empty());
     }
 }

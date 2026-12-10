@@ -15,6 +15,10 @@ struct Args {
     /// The category templates (fallback chains and providers).
     #[arg(long, default_value = "config/category-templates.toml")]
     templates: PathBuf,
+    /// Extra providers and roles to watch (a local gateway, a plugin's pinned models): the operator's
+    /// own file, in the format of `mw::parse_extra`. Optional.
+    #[arg(long)]
+    extra: Option<PathBuf>,
     /// A KEY=VALUE file with the provider keys; the process environment overrides it.
     #[arg(long)]
     env_file: Option<PathBuf>,
@@ -81,9 +85,23 @@ async fn main() -> ExitCode {
     let mut env = args.env_file.as_deref().map(read_env_file).unwrap_or_default();
     env.extend(std::env::vars());
 
-    let providers = mw::parse_providers(&text);
+    let mut providers = mw::parse_providers(&text);
     let declared = mw::parse_declared(&text);
-    let targets = mw::targets(&declared);
+    let mut targets = mw::targets(&declared);
+    let mut extra_roles = Vec::new();
+    if let Some(path) = &args.extra {
+        match std::fs::read_to_string(path) {
+            Ok(extra) => {
+                let (ps, roles) = mw::parse_extra(&extra);
+                providers.extend(ps);
+                targets.extend(mw::role_targets(&roles));
+                targets.sort();
+                targets.dedup();
+                extra_roles = roles;
+            }
+            Err(e) => eprintln!("model-watch: cannot read {}: {e}", path.display()),
+        }
+    }
     let verdicts = mw::run_probes(
         targets,
         &providers,
@@ -116,16 +134,32 @@ async fn main() -> ExitCode {
     for v in verdicts.values() {
         *counts.entry(format!("{:?}", v.class).to_lowercase()).or_default() += 1;
     }
+    // The registry as it will be written, and what changed for the extra roles since the last one.
+    let mut known = verdicts.clone();
+    for f in &found {
+        known.insert(
+            (f.provider.clone(), f.model.clone()),
+            mw::Verdict { class: mw::Class::Ok, status: Some(200), detail: String::new(), dims: f.dims },
+        );
+    }
+    let mut reg = mw::registry(&mw::parse_declared(&final_text), &providers, &known, &mw::Plan::default(), now);
+    let previous: Option<serde_json::Value> = args
+        .registry
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok());
+    plan.role_switches = mw::extend_registry(&mut reg, &extra_roles, &providers, &known, previous.as_ref());
+    let message = mw::notification(&plan);
+
     let results: Vec<_> = verdicts
         .iter()
         .map(|((p, m), v)| serde_json::json!({"provider": p, "model": m, "class": v.class, "status": v.status, "detail": v.detail, "dims": v.dims}))
         .collect();
     let report = serde_json::json!({
         "generated_at": now, "applied": args.apply, "counts": counts, "pruned": plan.pruned,
-        "switches": plan.switches, "discovered": plan.discovered, "dead_chains": plan.dead_chains,
+        "switches": plan.switches, "discovered": plan.discovered, "role_switches": plan.role_switches, "dead_chains": plan.dead_chains,
         "suspect_providers": plan.suspect_providers, "results": results,
     });
-    let message = mw::notification(&plan);
 
     if args.apply {
         if final_text != text {
@@ -138,14 +172,6 @@ async fn main() -> ExitCode {
             let _ = write_atomic(p, &serde_json::to_string_pretty(&report).unwrap_or_default());
         }
         if let Some(p) = &args.registry {
-            let mut known = verdicts.clone();
-            for f in &found {
-                known.insert(
-                    (f.provider.clone(), f.model.clone()),
-                    mw::Verdict { class: mw::Class::Ok, status: Some(200), detail: String::new(), dims: f.dims },
-                );
-            }
-            let reg = mw::registry(&mw::parse_declared(&final_text), &providers, &known, &mw::Plan::default(), now);
             let _ = write_atomic(p, &serde_json::to_string_pretty(&reg).unwrap_or_default());
         }
         let mut to = args.notify_to.clone();
@@ -176,7 +202,7 @@ async fn main() -> ExitCode {
         plan.suspect_providers.len(),
         if args.apply { "" } else { " [dry run]" }
     );
-    if plan.dead_chains.is_empty() && plan.suspect_providers.is_empty() {
+    if plan.dead_chains.is_empty() && plan.suspect_providers.is_empty() && !plan.role_switches.iter().any(|s| s.to.is_none()) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
