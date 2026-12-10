@@ -65,6 +65,12 @@ use pb::plugin_callbacks_client::PluginCallbacksClient as CallbacksClient;
 pub const META_PLUGIN_ID: &str = "x-plugin-id";
 pub const META_PLUGIN_VERSION: &str = "x-plugin-version";
 
+/// gRPC messages on the plugin↔host streams may carry full tick/state
+/// payloads; tonic's 4 MiB default was too small (social-growth tick hit
+/// 4,195,855 bytes and every schedule job failed). 16 MiB gives headroom
+/// while still bounding a runaway payload.
+pub const GRPC_MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
 // ---------------------------------------------------------------------------
 // Small conversions
 // ---------------------------------------------------------------------------
@@ -531,7 +537,12 @@ impl PluginDispatch {
             .callbacks
             .lock()
             .unwrap()
-            .insert(plugin_id.to_string(), PluginCallbacksClient::new(channel));
+            .insert(
+                plugin_id.to_string(),
+                PluginCallbacksClient::new(channel)
+                    .max_decoding_message_size(GRPC_MAX_MESSAGE_SIZE)
+                    .max_encoding_message_size(GRPC_MAX_MESSAGE_SIZE),
+            );
         Ok(())
     }
 
@@ -838,24 +849,32 @@ impl PluginDispatch {
             bound: Some(plugin_id),
         };
         let incoming = tokio_stream::iter([Ok::<_, std::io::Error>(stream)]);
+        // tonic applies message-size limits per generated service, not on the
+        // transport server — every host service gets the same 16 MiB bound.
+        macro_rules! svc {
+            ($s:expr) => {
+                $s.max_decoding_message_size(GRPC_MAX_MESSAGE_SIZE)
+                    .max_encoding_message_size(GRPC_MAX_MESSAGE_SIZE)
+            };
+        }
         tonic::transport::Server::builder()
-            .add_service(http_server::HttpServer::new(svc.clone()))
-            .add_service(storage_server::StorageServer::new(svc.clone()))
-            .add_service(memory_server::MemoryServer::new(svc.clone()))
-            .add_service(tools_server::ToolsServer::new(svc.clone()))
-            .add_service(routes_server::RoutesServer::new(svc.clone()))
-            .add_service(schedule_server::ScheduleServer::new(svc.clone()))
-            .add_service(events_server::EventsServer::new(svc.clone()))
-            .add_service(approval_server::ApprovalServer::new(svc.clone()))
-            .add_service(llm_server::LlmServer::new(svc.clone()))
-            .add_service(sentinel_server::SentinelServer::new(svc.clone()))
-            .add_service(ui_server::UiServer::new(svc.clone()))
-            .add_service(agents_server::AgentsServer::new(svc.clone()))
-            .add_service(notify_server::NotifyServer::new(svc.clone()))
-            .add_service(audit_server::AuditServer::new(svc.clone()))
-            .add_service(auth_server::AuthServer::new(svc.clone()))
-            .add_service(conversations_server::ConversationsServer::new(svc.clone()))
-            .add_service(social_server::SocialServer::new(svc.clone()))
+            .add_service(svc!(http_server::HttpServer::new(svc.clone())))
+            .add_service(svc!(storage_server::StorageServer::new(svc.clone())))
+            .add_service(svc!(memory_server::MemoryServer::new(svc.clone())))
+            .add_service(svc!(tools_server::ToolsServer::new(svc.clone())))
+            .add_service(svc!(routes_server::RoutesServer::new(svc.clone())))
+            .add_service(svc!(schedule_server::ScheduleServer::new(svc.clone())))
+            .add_service(svc!(events_server::EventsServer::new(svc.clone())))
+            .add_service(svc!(approval_server::ApprovalServer::new(svc.clone())))
+            .add_service(svc!(llm_server::LlmServer::new(svc.clone())))
+            .add_service(svc!(sentinel_server::SentinelServer::new(svc.clone())))
+            .add_service(svc!(ui_server::UiServer::new(svc.clone())))
+            .add_service(svc!(agents_server::AgentsServer::new(svc.clone())))
+            .add_service(svc!(notify_server::NotifyServer::new(svc.clone())))
+            .add_service(svc!(audit_server::AuditServer::new(svc.clone())))
+            .add_service(svc!(auth_server::AuthServer::new(svc.clone())))
+            .add_service(svc!(conversations_server::ConversationsServer::new(svc.clone())))
+            .add_service(svc!(social_server::SocialServer::new(svc.clone())))
             .serve_with_incoming(incoming)
             .await
     }
