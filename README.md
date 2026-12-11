@@ -28,7 +28,7 @@ applications through capability-scoped connectors.
 | `crates/t3rnel-types` / `t3rnel-wire` / `t3rnel-prompts` / `t3rnel-eval` / `t3rnel-migrate` | Shared types, wire protocol, prompts, evals, migrations |
 | `bridge/` | **App Bridge** — capability risk classes, manifest validation, permission engine, update ratchet, audit chain |
 | `agents/` | Bundled agent templates (embedded into the CLI at compile time) |
-| `sdk/` | Client SDKs (JavaScript, Python) |
+| `sdk/` | Client SDKs (JavaScript, Python) and the Rust plugin SDK (`sdk/rust/t3rnel-egress` and `sdk/rust/t3ratech-plugin-core`; Apache-2.0, to be published to crates.io) |
 | `proto/` | Protobuf / WIT API definitions |
 | `xtask` | Developer automation tasks |
 

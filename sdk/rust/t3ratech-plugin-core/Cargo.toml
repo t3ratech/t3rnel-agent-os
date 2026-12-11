@@ -1,0 +1,40 @@
+[package]
+name = "t3ratech-plugin-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Plugin SDK core for T3rnel connector plugins: the plugin host protocol wire types, the HostServices seam, the file-backed development host with egress + auth brokering, a provider-neutral ApiClient, and the gRPC contract clients."
+license = "Apache-2.0"
+repository = "https://github.com/t3ratech/t3rnel-agent-os"
+# Not published yet: publication waits for the plugin-ID migration and the contract-breaking gate (plugin platform design, D89).
+publish = false
+
+[dependencies]
+t3rnel-egress = { path = "../t3rnel-egress" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+async-trait = "0.1"
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+zeroize = "1"
+ring = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util"] }
+tonic = { version = "0.12", features = ["transport", "codegen", "prost"] }
+prost = "0.13"
+prost-types = "0.13"
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-stream = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+tonic-build = "0.12"
+protoc-bin-vendored = "3"

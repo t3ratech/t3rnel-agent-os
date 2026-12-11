@@ -23,6 +23,7 @@ members = [
     "crates/t3rnel-model-watch",
     "bridge",
     "sdk/rust/t3rnel-egress",
+    "sdk/rust/t3ratech-plugin-core",
     "xtask",
 ]
 

@@ -415,6 +415,7 @@ edition-2021 on touched files; no stub markers; test binaries deleted.
   smoke still running at report time — see FINAL-REPORT.md.
 
 **Still open**: plugin-side `GrpcHostClient` in `plugins/plugin-core`
+(now `sdk/rust/t3ratech-plugin-core` in this repo, D89)
 (comms `main.rs` `T3RNEL_PLUGIN_ADDR` swap); WhatsApp gateway
 `GET /media/:id` + adapter attachment resolution; `X-Hub-Signature-256`
 app-secret HMAC on the Business webhook; TUF roles (§14.11); live

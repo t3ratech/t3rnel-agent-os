@@ -4987,6 +4987,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3ratech-plugin-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.8.9",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "hyper-util",
+ "prost",
+ "prost-types",
+ "protoc-bin-vendored",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "t3rnel-egress",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-build",
+ "tower 0.5.3",
+ "zeroize",
+]
+
+[[package]]
 name = "t3rnel-api"
 version = "0.6.4"
 dependencies = [

@@ -116,5 +116,5 @@ the desktop, mobile, web and IDE surfaces.
 ## 10. Repository layout
 
 See the root `README.md` table. `proto/` defines the API contract, `sdk/`
-ships JavaScript and Python clients, `xtask` holds developer automation, and
+ships JavaScript and Python clients plus the Rust plugin SDK (`sdk/rust/t3rnel-egress`: the proxy engine; `sdk/rust/t3ratech-plugin-core`: wire types, `HostServices`, the `InProcessHost` dev host for contract tests; Apache-2.0, to be published to crates.io after the contract freeze), `xtask` holds developer automation, and
 `evals/` contains evaluation tasks and the parity harness.
