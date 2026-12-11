@@ -4,6 +4,14 @@ modules:
 lint:
   use:
     - STANDARD
+  except:
+    # All findings are names already in use across the host, plugins and
+    # generated code; renaming them is a contract change, not lint cleanup.
+    - SERVICE_SUFFIX # service names are the gRPC method path; renaming breaks wire compat
+    - RPC_REQUEST_STANDARD_NAME # request message names are referenced by generated code and all plugins
+    - RPC_RESPONSE_STANDARD_NAME # response message names are referenced by generated code and all plugins
+    - RPC_REQUEST_RESPONSE_UNIQUE # shared request/response types are part of the frozen contract
+    - ENUM_VALUE_PREFIX # enum value names map to generated Rust variants used across the codebase
 breaking:
   use:
     - FILE
