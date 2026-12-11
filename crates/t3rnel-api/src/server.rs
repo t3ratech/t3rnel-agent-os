@@ -1487,6 +1487,9 @@ pub async fn build_router(
                     .await;
             }
         });
+        // Memory -> comms: each remembered revision becomes a
+        // memory.remembered envelope; routes deliver it (vault channel, phone).
+        crate::memory_bridge::spawn(core_state.kernel.clone(), core_state.service.clone());
         // Mailbox mirrors (§5.10): poll each configured AgentMail inbox and
         // post exact-rendered mail to its private mail-* channel.
         crate::mail_mirror::spawn_mail_mirrors(

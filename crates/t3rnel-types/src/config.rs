@@ -2557,6 +2557,9 @@ pub enum RouteFormat {
     Digest,
     /// Audit + dashboard only; no push to the chat destination.
     Muted,
+    /// Deliver immediately, title only. For destinations that should get a
+    /// heads-up while the full text goes to a private channel (a phone).
+    Title,
 }
 
 /// Match dimensions for a route. All set fields must match (§4.3).

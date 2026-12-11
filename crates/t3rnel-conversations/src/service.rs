@@ -313,7 +313,7 @@ impl ConversationsService {
                     });
                     continue;
                 }
-                RouteFormat::Full => {}
+                RouteFormat::Full | RouteFormat::Title => {}
             }
 
             let (platform, target) = parse_destination(&route.dest);
@@ -358,7 +358,7 @@ impl ConversationsService {
             }
 
             // identity + escape: render platform text (§4.6 step 3)
-            let text = render_for(platform, &env);
+            let text = render_route(route.format, platform, &env);
             let dest_key = route.dest.clone();
 
             // outbox first — durable before any network call (§4.5)
@@ -623,6 +623,16 @@ impl ConversationsService {
 /// Render envelope text for a platform. Slack gets trust-aware mrkdwn;
 /// other platforms get plain text with minimal escaping (providers that
 /// support it escape in their own adapter).
+/// Text for one route: the whole envelope, or only its title for
+/// `format = "title"` routes (falls back to the kind when there is no title).
+fn render_route(format: RouteFormat, platform: &str, env: &Envelope) -> String {
+    match format {
+        RouteFormat::Title if env.title.is_empty() => env.kind.clone(),
+        RouteFormat::Title => env.title.clone(),
+        _ => render_for(platform, env),
+    }
+}
+
 fn render_for(platform: &str, env: &Envelope) -> String {
     let body = match platform {
         "slack" => render_slack_body(env.trust, &env.body),
@@ -784,6 +794,27 @@ mod tests {
         assert!(!out.dashboard_only);
         assert_eq!(out.deliveries[0].state, "sent");
         assert_eq!(sender.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn title_routes_send_only_the_title() {
+        let mut env = Envelope::new(Source::Core, "memory.remembered");
+        env.title = "New memory: Fleet decided".into();
+        env.body = "the full private record".into();
+        assert_eq!(
+            render_route(RouteFormat::Title, "whatsapp", &env),
+            "New memory: Fleet decided"
+        );
+        let full = render_route(RouteFormat::Full, "whatsapp", &env);
+        assert!(full.contains("the full private record"));
+        env.title.clear();
+        assert_eq!(render_route(RouteFormat::Title, "whatsapp", &env), "memory.remembered");
+    }
+
+    #[test]
+    fn title_format_parses_from_config() {
+        let route: t3rnel_types::config::RouteFormat = serde_json::from_str("\"title\"").unwrap();
+        assert_eq!(route, RouteFormat::Title);
     }
 
     #[tokio::test]

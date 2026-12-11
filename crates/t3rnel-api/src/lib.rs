@@ -39,6 +39,7 @@ pub mod conversations;
 pub mod conversations_core;
 pub mod grpc;
 pub mod mail_mirror;
+pub mod memory_bridge;
 pub mod memory_routes;
 pub mod middleware;
 pub mod openai_compat;
