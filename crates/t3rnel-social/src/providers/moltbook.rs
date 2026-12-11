@@ -526,31 +526,19 @@ impl MoltbookProvider {
             SOLVE_BUDGET,
         )
         .await;
+        // Every solver run feeds the candidate pool: a refused guess hands
+        // the challenge to the next answer instead of abandoning the post.
+        let mut runs = vec![solved.clone()];
+        let mut fallbacks_ran = false;
         // Fallbacks engage when the primary chain cannot vouch for its
         // answer: no answer at all, or an answer no model corroborated
         // (a lone rules guess loses on word problems).
-        let needs_fallback = solved.answer.is_none() || !solved.agreed;
-        if needs_fallback {
-            for (base, fb_models, fb_key) in Self::solver_fallbacks(credential) {
-                let left = VERIFY_WINDOW.saturating_sub(verify_started.elapsed());
-                if left < Duration::from_secs(10) {
-                    break;
-                }
-                let fb_text = ch.text.clone();
-                let fb_key = fb_key.as_deref();
-                let fb = solver::solve_challenge(
-                    &ch.text,
-                    &fb_models,
-                    |m| {
-                        let text = fb_text.clone();
-                        let base = base.clone();
-                        async move {
-                            self.ask_model_at(&base, fb_key, &m, &text).await
-                        }
-                    },
-                    left.min(SOLVE_BUDGET),
-                )
-                .await;
+        if solved.answer.is_none() || !solved.agreed {
+            fallbacks_ran = true;
+            for fb in self
+                .fallback_solves(credential, &ch.text, verify_started, VERIFY_WINDOW)
+                .await
+            {
                 // Adopt when it improves on what we had: any answer beats
                 // none; an agreed answer replaces an uncorroborated guess.
                 let adopt = match (&solved.answer, &fb.answer) {
@@ -563,12 +551,13 @@ impl MoltbookProvider {
                         votes = ?fb.votes,
                         "moltbook challenge answered by fallback solver"
                     );
-                    solved = fb;
-                    break;
+                    solved = fb.clone();
                 }
+                runs.push(fb);
             }
         }
-        let Some(answer) = solved.answer else {
+        let mut candidates = candidate_answers(&runs, solved.answer);
+        if candidates.is_empty() {
             tracing::warn!(
                 votes = ?solved.votes,
                 challenge = %ch.text.chars().take(220).collect::<String>(),
@@ -581,41 +570,137 @@ impl MoltbookProvider {
                 "no reader produced an answer (votes {:?})",
                 solved.votes
             )));
-        };
-        let sent = self
-            .post(
-                credential,
-                "/verify",
-                &json!({
-                    "verification_code": ch.code,
-                    "answer": solver::format_answer(answer),
-                }),
+        }
+        // Submit candidates best-first. "Incorrect answer" means the guess
+        // was wrong, not that the challenge is dead — try the next reader's
+        // answer. Any other refusal (rate limit, expired challenge,
+        // transport) ends the loop: retrying those only burns rate budget.
+        let mut refused: Vec<String> = Vec::new();
+        let mut idx = 0;
+        while idx < candidates.len() {
+            if verify_started.elapsed() >= VERIFY_WINDOW {
+                break;
+            }
+            let answer = candidates[idx];
+            idx += 1;
+            let sent = self
+                .post(
+                    credential,
+                    "/verify",
+                    &json!({
+                        "verification_code": ch.code,
+                        "answer": solver::format_answer(answer),
+                    }),
+                )
+                .await;
+            match sent {
+                Ok(_) => {
+                    tracing::info!(
+                        answer = solver::format_answer(answer),
+                        agreed = solved.agreed,
+                        weak_total = solved.weak_total,
+                        overrode_rules = solved.overrode_rules(),
+                        "moltbook challenge accepted"
+                    );
+                    return Ok(());
+                }
+                Err(e) if wrong_answer(&e) => {
+                    tracing::info!(
+                        answer = solver::format_answer(answer),
+                        "moltbook refused candidate answer; trying next"
+                    );
+                    refused.push(format!("{} ({e})", solver::format_answer(answer)));
+                    if !fallbacks_ran {
+                        // The agreed primary guess was wrong: spend the
+                        // remaining window collecting fallback answers too.
+                        fallbacks_ran = true;
+                        for fb in self
+                            .fallback_solves(
+                                credential,
+                                &ch.text,
+                                verify_started,
+                                VERIFY_WINDOW,
+                            )
+                            .await
+                        {
+                            runs.push(fb);
+                        }
+                        for c in candidate_answers(&runs, None) {
+                            let key = solver::format_answer(c);
+                            if !candidates
+                                .iter()
+                                .any(|x| solver::format_answer(*x) == key)
+                            {
+                                candidates.push(c);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Some(id) = abandon_id {
+                        self.abandon(credential, id).await;
+                    }
+                    // The challenge text goes into the error: with it a
+                    // refused answer can be replayed against the solver and
+                    // fixed; without it the next failure is as opaque as
+                    // this one.
+                    return Err(SocialError::Verification(format!(
+                        "Moltbook refused {} after {} candidate(s) (agreed={}, votes {:?}, weak_total={}): {e} [challenge: {}]",
+                        solver::format_answer(answer),
+                        refused.len() + 1,
+                        solved.agreed,
+                        solved.votes,
+                        solved.weak_total,
+                        ch.text.chars().take(220).collect::<String>()
+                    )));
+                }
+            }
+        }
+        if let Some(id) = abandon_id {
+            self.abandon(credential, id).await;
+        }
+        Err(SocialError::Verification(format!(
+            "all {} candidate answer(s) refused: {} [challenge: {}]",
+            refused.len(),
+            refused.join("; "),
+            ch.text.chars().take(220).collect::<String>()
+        )))
+    }
+
+    /// Run every configured fallback endpoint against the challenge inside
+    /// the shared verify window. Each `Solved` carries that chain's votes;
+    /// the caller merges them into the candidate pool.
+    async fn fallback_solves(
+        &self,
+        credential: &Credential,
+        text: &str,
+        verify_started: Instant,
+        window: Duration,
+    ) -> Vec<solver::Solved> {
+        let mut out = Vec::new();
+        for (base, fb_models, fb_key) in Self::solver_fallbacks(credential) {
+            let left = window.saturating_sub(verify_started.elapsed());
+            if left < Duration::from_secs(10) {
+                break;
+            }
+            let fb_text = text.to_string();
+            let base = base.clone();
+            let fb_key = fb_key.clone();
+            let fb = solver::solve_challenge(
+                text,
+                &fb_models,
+                |m| {
+                    let text = fb_text.clone();
+                    let base = base.clone();
+                    let key = fb_key.clone();
+                    async move { self.ask_model_at(&base, key.as_deref(), &m, &text).await }
+                },
+                left.min(SOLVE_BUDGET),
             )
             .await;
-        if let Err(e) = sent {
-            if let Some(id) = abandon_id {
-                self.abandon(credential, id).await;
-            }
-            // The challenge text goes into the error: with it a refused
-            // answer can be replayed against the solver and fixed; without
-            // it the next failure is as opaque as this one.
-            return Err(SocialError::Verification(format!(
-                "Moltbook refused {} (agreed={}, votes {:?}, weak_total={}): {e} [challenge: {}]",
-                solver::format_answer(answer),
-                solved.agreed,
-                solved.votes,
-                solved.weak_total,
-                ch.text.chars().take(220).collect::<String>()
-            )));
+            out.push(fb);
         }
-        tracing::info!(
-            answer = solver::format_answer(answer),
-            agreed = solved.agreed,
-            weak_total = solved.weak_total,
-            overrode_rules = solved.overrode_rules(),
-            "moltbook challenge accepted"
-        );
-        Ok(())
+        out
     }
 
     /// `GET /agents/me` — who the key belongs to, plus the standing numbers
@@ -1028,6 +1113,52 @@ impl SocialProvider for MoltbookProvider {
     }
 }
 
+/// Moltbook's only "wrong guess" signal is HTTP 400 "Incorrect answer".
+/// Any other refusal (rate limit, expired challenge, transport) ends the
+/// retry loop — resubmitting those only burns the account's rate budget.
+fn wrong_answer(e: &SocialError) -> bool {
+    e.to_string().to_lowercase().contains("incorrect answer")
+}
+
+fn push_candidate(v: f64, out: &mut Vec<f64>, seen: &mut Vec<String>) {
+    let key = solver::format_answer(v);
+    if !seen.iter().any(|s| *s == key) {
+        seen.push(key);
+        out.push(v);
+    }
+}
+
+/// Every distinct numeric answer the solvers produced, best-supported
+/// first: `first` (the adopted consensus) leads, the rest rank by
+/// independent votes — rules worth two, matching `solve_challenge`'s
+/// tally — ties broken by who answered first. A refused submission hands
+/// the challenge to the next candidate instead of abandoning the post.
+fn candidate_answers(runs: &[solver::Solved], first: Option<f64>) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    if let Some(f) = first {
+        push_candidate(f, &mut out, &mut seen);
+    }
+    // key, value, weight, first-seen order
+    let mut tally: Vec<(String, f64, u32, usize)> = Vec::new();
+    for run in runs {
+        for (who, v) in &run.votes {
+            let Some(v) = *v else { continue };
+            let key = solver::format_answer(v);
+            let w = if who == "rules" && !run.weak_total { 2 } else { 1 };
+            match tally.iter_mut().find(|t| t.0 == key) {
+                Some(t) => t.2 += w,
+                None => tally.push((key, v, w, tally.len())),
+            }
+        }
+    }
+    tally.sort_by(|a, b| b.2.cmp(&a.2).then(a.3.cmp(&b.3)));
+    for (_, v, _, _) in tally {
+        push_candidate(v, &mut out, &mut seen);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1327,5 +1458,52 @@ mod tests {
         let p = challenge_prompt("w^hAt ?? is the zz");
         assert!(!p.contains("reliable parser"), "{p}");
         assert!(p.contains("<challenge>"));
+    }
+
+    fn run(votes: Vec<(&str, Option<f64>)>) -> solver::Solved {
+        solver::Solved {
+            answer: None,
+            agreed: false,
+            votes: votes
+                .into_iter()
+                .map(|(w, v)| (w.to_string(), v))
+                .collect(),
+            weak_total: false,
+        }
+    }
+
+    #[test]
+    fn candidate_answers_lead_with_the_adopted_answer_then_rank_by_support() {
+        let primary = run(vec![
+            ("rules", Some(40.0)),
+            ("gemini", Some(10.0)),
+            ("gpt", Some(10.0)),
+        ]);
+        let fallback = run(vec![("groq", Some(42.0)), ("coarena", Some(10.0))]);
+        // The adopted consensus (10.00, two model votes) leads; 40.00 has
+        // rules weight two but only one voter; 42.00 trails.
+        assert_eq!(
+            candidate_answers(&[primary, fallback], Some(10.0)),
+            vec![10.0, 40.0, 42.0]
+        );
+    }
+
+    #[test]
+    fn candidate_answers_dedupe_and_skip_empty_votes() {
+        let a = run(vec![("rules", Some(7.0)), ("m1", Some(7.0)), ("m2", None)]);
+        let b = run(vec![("m3", Some(7.0)), ("m4", Some(9.0))]);
+        assert_eq!(candidate_answers(&[a, b], None), vec![7.0, 9.0]);
+        assert!(candidate_answers(&[], None).is_empty());
+    }
+
+    #[test]
+    fn wrong_answer_matches_only_the_incorrect_answer_refusal() {
+        assert!(wrong_answer(&SocialError::PlatformError(
+            "moltbook POST /verify HTTP 400: Incorrect answer".into()
+        )));
+        assert!(!wrong_answer(&SocialError::RateLimited(180)));
+        assert!(!wrong_answer(&SocialError::PlatformError(
+            "moltbook POST /verify HTTP 400: challenge expired".into()
+        )));
     }
 }
