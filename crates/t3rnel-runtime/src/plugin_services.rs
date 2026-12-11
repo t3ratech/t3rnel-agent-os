@@ -5,9 +5,9 @@
 //! without external kernels: **audit, tools, routes, schedule, events,
 //! approval, memory, sentinel, ui, agents, notify** — all backed by the
 //! plugin's own [`PluginStorage`] database or per-plugin in-memory state.
-//! `http` is served by [`crate::plugin_host::PluginHost::http`]; `llm`
-//! requires the host's model backend and is behind the [`LlmBackend`] seam
-//! (callers must inject the real one — there is no built-in stand-in).
+//! `http` is served by [`crate::plugin_host::PluginHost::http`]; `llm` is
+//! served over gRPC by `plugin_grpc` through the host-injected
+//! `LlmCompleter` (there is no stand-in backend).
 //!
 //! Isolation invariants enforced here and tested:
 //! - every service's state lives in the plugin's own DB/tables — two plugins
@@ -725,40 +725,6 @@ impl<'a> NotifyService<'a> {
             &format!("channel={channel} ref={message_ref}"),
         )?;
         self.storage.audit_append("notify.enqueue", channel)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// LLM seam — no stand-in backend; the host injects the real one
-// ---------------------------------------------------------------------------
-
-#[async_trait::async_trait]
-pub trait LlmBackend: Send + Sync {
-    async fn complete(&self, prompt_ref: &str) -> Result<String, String>;
-}
-
-pub struct LlmService<'a, B: LlmBackend> {
-    backend: &'a B,
-    audit: AuditService<'a>,
-}
-
-impl<'a, B: LlmBackend> LlmService<'a, B> {
-    pub fn new(storage: &'a PluginStorage, backend: &'a B) -> Self {
-        LlmService {
-            backend,
-            audit: AuditService::new(storage),
-        }
-    }
-    /// Prompt material is passed by reference; the backend decides what it
-    /// may see (data-class filtering is the backend's contract).
-    pub async fn complete(&self, prompt_ref: &str) -> Result<String, String> {
-        let out = self.backend.complete(prompt_ref).await;
-        let _ = self.audit.record(
-            "llm",
-            "complete",
-            &format!("ok={} ref={prompt_ref}", out.is_ok()),
-        );
-        out
     }
 }
 
