@@ -417,6 +417,31 @@ impl Publisher {
                         .await;
                 }
                 Err(error) => {
+                    // A post the platform may already hold must not be
+                    // failed or retried — a retry would duplicate it. Recover
+                    // the id and leave the destination Unconfirmed: the
+                    // scheduler's reconcile sweep re-reads it and upgrades to
+                    // Published once the platform verifies it. This is not an
+                    // account-health signal, so it never reaches note_failure.
+                    if let SocialError::PlatformError(m) = &error {
+                        if let Some(post_id) =
+                            crate::providers::moltbook::pending_post_id(m)
+                        {
+                            let pid = post_id.to_string();
+                            return self
+                                .queue
+                                .record_attempt(
+                                    destination_id,
+                                    provider.identifier(),
+                                    AttemptOutcome::Unconfirmed,
+                                    Some(serde_json::json!({"post_id": pid})),
+                                    Some(format!(
+                                        "sent but unconfirmed: {m}. Check the account before reposting."
+                                    )),
+                                )
+                                .await;
+                        }
+                    }
                     let mut ledger = self.ledger.write().await;
                     ledger.record_outcome(provider.identifier(), false);
                     drop(ledger);

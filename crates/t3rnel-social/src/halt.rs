@@ -58,7 +58,10 @@ impl Halt {
 }
 
 /// Words a platform or aggregator uses when it is restricting an account or
-/// refusing its credentials. Matched case-insensitively inside a provider error.
+/// refusing its credentials. Matched case-insensitively at a word boundary
+/// inside a provider error, with negated readings (`is_spam=false`,
+/// `"spam": false`, `not spam`) excluded — those report the *absence* of the
+/// signal and must never halt the account.
 const HARD_WORDS: &[&str] = &[
     "suspend",
     "restricted",
@@ -69,7 +72,6 @@ const HARD_WORDS: &[&str] = &[
     "action blocked",
     "blocked from",
     "spam",
-    "violat",
     "payment_required",
     "payment required",
     "reconnect_required",
@@ -80,7 +82,69 @@ const HARD_WORDS: &[&str] = &[
     "account is disabled",
     "http 401",
     "http 403",
+    "violat",
 ];
+
+/// Affirmative spam flags survive the negation rules above: `is_spam=true`
+/// and `"spam":true` (whitespace-insensitive) are real signals.
+const HARD_FLAGS: &[&str] = &["spam=true", "spam\":true"];
+
+fn word_char(b: u8) -> bool {
+    // '_' is NOT a word char here: provider errors embed signals in
+    // snake_case compounds ("linkedin_reconnect_required"), so it must act
+    // as a boundary. "is_spam=false" stays safe through the negation check,
+    // not through the boundary.
+    b.is_ascii_alphanumeric()
+}
+
+/// `lower` contains `word` as a standalone token that is not negated. A
+/// JSON/logical false just after the word (`spam": false`, `spam=false`)
+/// or "not"/"no" just before it (`not spam`) means the message reports the
+/// *absence* of the signal — substring matching used to halt accounts on
+/// exactly those readings. Matches may be stems ("suspend" inside
+/// "suspended"); the negation scan runs past the rest of the enclosing
+/// word so `is_violation=false` is still recognised as negated.
+fn hard_word_hit(lower: &str, word: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let w = word.as_bytes();
+    let mut start = 0;
+    while let Some(found) = lower[start..].find(word) {
+        let pos = start + found;
+        let mut after = pos + w.len();
+        while after < bytes.len() && bytes[after].is_ascii_alphanumeric() {
+            after += 1;
+        }
+        let bounded = pos == 0 || !word_char(bytes[pos - 1]);
+        if bounded {
+            let tail = lower[after..]
+                .chars()
+                .take(14)
+                .collect::<String>()
+                .trim_start_matches(|c: char| c == '"' || c == ':' || c == '=' || c.is_whitespace())
+                .to_string();
+            let negated_after =
+                tail.starts_with("false") || tail.starts_with('0') || tail.starts_with("null");
+            let head = lower[..pos]
+                .chars()
+                .rev()
+                .take(14)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>();
+            let head = head.trim_end_matches(|c: char| {
+                c == '"' || c == ':' || c == '=' || c.is_whitespace()
+            });
+            let negated_before =
+                head == "not" || head == "no" || head.ends_with(" not") || head.ends_with(" no");
+            if !negated_after && !negated_before {
+                return true;
+            }
+        }
+        start = pos + 1;
+    }
+    false
+}
 
 /// Turn a failed call into a halt, or `None` when the failure says nothing
 /// about the account (bad media, a missing post, a network blip, a refused
@@ -119,10 +183,17 @@ pub fn classify(error: &SocialError, now: DateTime<Utc>, allow_cooling: bool) ->
                     until: Some(now + Duration::seconds(MIN_COOLING_SECS)),
                 });
             }
+            // Affirmative spam flags are real signals even though the word
+            // itself sits inside an identifier ("is_spam=true"). Whitespace
+            // is squashed so `"spam": true` and `"spam":true` both match.
+            let squashed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+            if HARD_FLAGS.iter().any(|f| squashed.contains(f)) {
+                return Some(hard(format!("the platform signalled a block risk: {}", m.chars().take(300).collect::<String>())));
+            }
             HARD_WORDS
                 .iter()
-                .any(|w| lower.contains(w))
-                .then(|| hard(format!("the platform signalled a block risk: {}", m.chars().take(300).collect::<String>())))
+                .any(|w| hard_word_hit(&lower, w))
+            .then(|| hard(format!("the platform signalled a block risk: {}", m.chars().take(300).collect::<String>())))
         }
         _ => None,
     }
@@ -256,6 +327,39 @@ mod tests {
         assert_eq!(classify(&buffer, now(), true).unwrap().kind, HaltKind::Cooling);
         assert!(classify(&buffer, now(), false).is_none(), "a throttled read must not stop posting");
         assert!(classify(&SocialError::RateLimited(5), now(), false).is_none());
+    }
+
+    #[test]
+    fn negated_and_identifier_reads_of_hard_words_do_not_halt() {
+        // The 2026-12-10 incident: a post read back "is_spam=false" tripped
+        // the substring match on "spam" and hard-halted the account.
+        for m in [
+            "post fe71651a read back as verification_status=\"pending\" is_spam=false is_deleted=false",
+            "{\"is_spam\": false, \"is_deleted\": false}",
+            "flag status: spam\": false",
+            "account is not spam",
+            "no spam reports",
+        ] {
+            assert!(
+                classify(&SocialError::PlatformError(m.into()), now(), true).is_none(),
+                "{m} must not halt"
+            );
+        }
+    }
+
+    #[test]
+    fn affirmative_hard_words_and_spam_flags_still_halt() {
+        for m in [
+            "account suspended for spam",
+            "post read back as is_spam=true is_deleted=false",
+            "{\"spam\": true}",
+            "Your account has been temporarily blocked from posting",
+            "policy violation detected",
+        ] {
+            let h = classify(&SocialError::PlatformError(m.into()), now(), true)
+                .unwrap_or_else(|| panic!("no halt for {m}"));
+            assert_eq!(h.kind, HaltKind::Hard, "{m}");
+        }
     }
 
     #[test]

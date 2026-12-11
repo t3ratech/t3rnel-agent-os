@@ -612,8 +612,13 @@ post {post_id} on {platform} as {account_id}")
 
     /// Deliver due records. Runs forever on a 60s tick; each record is
     /// re-gated at fire time so budget/spacing decisions use fresh state.
+    /// The unconfirmed reconcile is throttled to every 15 minutes: each pass
+    /// costs one provider read per open record, and polling Moltbook every
+    /// minute was a steady source of 429s.
     async fn scheduler_loop(self: Arc<Self>) {
+        const RECONCILE_INTERVAL: Duration = Duration::from_secs(15 * 60);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut last_reconcile = std::time::Instant::now() - RECONCILE_INTERVAL;
         loop {
             tick.tick().await;
             let records = match self.queue.due().await {
@@ -627,9 +632,12 @@ post {post_id} on {platform} as {account_id}")
             // the platform actually holds the post. Only a clean read-back
             // upgrades the record to Published — anything else stays
             // Unconfirmed (never auto-failed, never auto-retried).
-            if let Ok(unconfirmed) = self.queue.unconfirmed().await {
-                for record in unconfirmed {
-                    self.reconcile_one(&record).await;
+            if last_reconcile.elapsed() >= RECONCILE_INTERVAL {
+                last_reconcile = std::time::Instant::now();
+                if let Ok(unconfirmed) = self.queue.unconfirmed().await {
+                    for record in unconfirmed {
+                        self.reconcile_one(&record).await;
+                    }
                 }
             }
 
