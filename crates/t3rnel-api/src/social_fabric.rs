@@ -358,6 +358,20 @@ impl SocialFabric {
                     }
                 };
                 let (tag_rows, untagged_recent) = crate::social_digest::tag_rows(&tag_posts, since);
+                // Comments others left on our posts in the window. `None`
+                // when no fetched post carried a comment count — a provider
+                // that does not report engagement must not read as zero.
+                let comments_on_ours = {
+                    let mut saw = false;
+                    let mut sum = 0u64;
+                    for p in tag_posts.iter().filter(|p| p.at >= since) {
+                        if let Some(c) = p.comments {
+                            saw = true;
+                            sum += c;
+                        }
+                    }
+                    saw.then_some(sum)
+                };
                 let tags = crate::social_digest::AccountTags {
                     account_id: id.clone(),
                     platform: account.platform.clone(),
@@ -377,6 +391,7 @@ impl SocialFabric {
                     previous,
                     stats,
                     stats_error,
+                    comments_on_ours,
                     account_left: view.account_daily_remaining,
                     class_left: view.class_daily_remaining,
                     paused: view.paused,

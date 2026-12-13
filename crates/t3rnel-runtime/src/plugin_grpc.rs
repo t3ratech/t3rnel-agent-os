@@ -2567,12 +2567,20 @@ impl social_server::Social for PluginHostGrpc {
             .map_err(|e| Status::unavailable(format!("social publish failed: {e}")))?;
         let v: serde_json::Value = serde_json::from_str(&result)
             .map_err(|e| Status::internal(format!("fabric returned invalid JSON: {e}")))?;
+        // ok means "not terminally failed": a QUEUED/IN_FLIGHT/WAITING/
+        // UNCONFIRMED record still carries last_error (the retry reason,
+        // e.g. spacing), which is not a publish failure.
+        let publish_ok = v
+            .get("state")
+            .and_then(|s| s.as_str())
+            .map(|s| !s.eq_ignore_ascii_case("failed"))
+            .unwrap_or_else(|| v.get("error").is_none());
         let _ = crate::plugin_services::AuditService::new(&rt.host.storage).record(
             "social",
             "publish",
             &format!(
                 "account={} class={} ok={}",
-                req.account_id, req.class, v.get("error").is_none()
+                req.account_id, req.class, publish_ok
             ),
         );
         Ok(Response::new(SocialPublishResponse {

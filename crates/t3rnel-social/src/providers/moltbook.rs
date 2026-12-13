@@ -31,7 +31,8 @@
 //! * `llm_base` — OpenAI-compatible gateway that reads verification
 //!   challenges, default `http://127.0.0.1:3001/v1` (the old `llm_base`).
 //! * `llm_key` — bearer for that gateway (the old `llm-gateway-key` secret);
-//!   when absent the request goes out unauthenticated, matching a local
+//!   `env:NAME` reads it from the process environment instead of config.
+//!   When absent the request goes out unauthenticated, matching a local
 //!   gateway that needs none.
 //! * `solver_models` — comma-separated model chain for the challenge
 //!   ensemble. When empty, the models Model Watch finds working for the
@@ -443,9 +444,16 @@ impl MoltbookProvider {
         model: &str,
         challenge: &str,
     ) -> Option<f64> {
+        // `llm_key` is a literal bearer, or `env:NAME` to read the secret
+        // from the process environment — the same indirection the solver
+        // fallbacks use, so a keyed primary never puts the secret in config.
+        let key = credential.field("llm_key").and_then(|f| match f.strip_prefix("env:") {
+            Some(name) => std::env::var(name).ok(),
+            None => Some(f.to_string()),
+        });
         self.ask_model_at(
             &Self::llm_base(credential),
-            credential.field("llm_key"),
+            key.as_deref(),
             model,
             challenge,
         )

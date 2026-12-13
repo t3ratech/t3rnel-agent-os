@@ -495,6 +495,10 @@ pub struct AccountDigest {
     pub stats: Option<Stats>,
     pub previous: Option<Stats>,
     pub stats_error: Option<String>,
+    /// Comments others left on our posts inside the digest window, summed
+    /// from the provider's per-post counts. `None` when the provider does
+    /// not report per-post engagement — unknown is not zero.
+    pub comments_on_ours: Option<u64>,
     /// `social.budget` view: posts left today, posts of the class left today.
     pub account_left: u32,
     pub class_left: Option<u32>,
@@ -575,7 +579,7 @@ fn stat_line(a: &AccountDigest) -> String {
         ("followers", s.followers, p.followers),
         ("following", s.following, p.following),
         ("posts", s.posts, p.posts),
-        ("comments", s.comments, p.comments),
+        ("comments made", s.comments, p.comments),
     ] {
         if let Some(n) = now {
             parts.push(format!("{label} {n}{}", delta(now, before)));
@@ -677,6 +681,11 @@ fn render(accounts: &[AccountDigest], h: &Header, full: bool) -> String {
         out.push_str(&line);
         out.push('\n');
         out.push_str(&format!("  📈 {}\n", stat_line(a)));
+        // Comments split both ways: `comments made` in the stats line is what
+        // we posted on other people's threads; this is what came back to ours.
+        if let Some(n) = a.comments_on_ours {
+            out.push_str(&format!("  💬 comments on our posts: {n}\n"));
+        }
         // An account another plugin drives has no fabric record of its recent posts,
         // so a "last post" from its old records would read as stale next to a
         // counter that just moved.
@@ -918,6 +927,7 @@ mod tests {
             stats: None,
             previous: None,
             stats_error: None,
+            comments_on_ours: None,
             account_left: 5,
             class_left: Some(3),
             paused: false,
@@ -1008,6 +1018,21 @@ mod tests {
         assert!(text.contains("followers 55 ·"), "an unchanged figure shows no delta: {text}");
         assert!(!text.contains("followers 55 ("), "{text}");
         assert!(text.contains("as of 12:00"), "the label is local time: {text}");
+    }
+
+    #[test]
+    fn comments_are_split_between_ours_made_and_ours_received() {
+        let mut a = acct("moltbook_main", "moltbook");
+        a.stats = Some(Stats { comments: Some(777), ..Default::default() });
+        a.comments_on_ours = Some(54);
+        let text = render_whatsapp(&[a.clone()], 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        assert!(text.contains("comments made 777"), "{text}");
+        assert!(text.contains("💬 comments on our posts: 54"), "{text}");
+        // No per-post engagement reported: the received side stays absent,
+        // never a false zero.
+        a.comments_on_ours = None;
+        let text = render_whatsapp(&[a], 2, t("2026-12-04T10:00:00Z"), 0, &None);
+        assert!(!text.contains("comments on our posts"), "{text}");
     }
 
     #[test]
