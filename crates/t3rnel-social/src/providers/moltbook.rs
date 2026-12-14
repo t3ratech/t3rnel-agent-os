@@ -566,6 +566,7 @@ impl MoltbookProvider {
         }
         let mut candidates = candidate_answers(&runs, solved.answer);
         if candidates.is_empty() {
+            record_solver_corpus(&ch.text, None);
             tracing::warn!(
                 votes = ?solved.votes,
                 challenge = %ch.text.chars().take(220).collect::<String>(),
@@ -603,6 +604,7 @@ impl MoltbookProvider {
                 .await;
             match sent {
                 Ok(_) => {
+                    record_solver_corpus(&ch.text, Some(answer));
                     tracing::info!(
                         answer = solver::format_answer(answer),
                         agreed = solved.agreed,
@@ -645,6 +647,7 @@ impl MoltbookProvider {
                     }
                 }
                 Err(e) => {
+                    record_solver_corpus(&ch.text, None);
                     if let Some(id) = abandon_id {
                         self.abandon(credential, id).await;
                     }
@@ -664,6 +667,7 @@ impl MoltbookProvider {
                 }
             }
         }
+        record_solver_corpus(&ch.text, None);
         if let Some(id) = abandon_id {
             self.abandon(credential, id).await;
         }
@@ -1141,9 +1145,56 @@ fn push_candidate(v: f64, out: &mut Vec<f64>, seen: &mut Vec<String>) {
 /// independent votes — rules worth two, matching `solve_challenge`'s
 /// tally — ties broken by who answered first. A refused submission hands
 /// the challenge to the next candidate instead of abandoning the post.
+/// Feed every real challenge back into the solver corpus so the rules
+/// engine's test surface keeps growing with what Moltbook actually sends.
+/// A success records `text\tanswer` — the same shape as
+/// `tests/fixtures/solver_corpus.tsv` — under `$T3RNEL_HOME/social/`; any
+/// failure records the bare text in `solver_corpus_unsolved.tsv` for later
+/// labeling. Best-effort: corpus bookkeeping must never fail a publish.
+fn record_solver_corpus(text: &str, answer: Option<f64>) {
+    use std::io::Write;
+    let home = std::env::var_os("T3RNEL_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".t3rnel"))
+        });
+    let Some(home) = home else { return };
+    let dir = home.join("social");
+    let _ = std::fs::create_dir_all(&dir);
+    let clean: String = text.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
+    let (name, line) = match answer {
+        Some(a) => (
+            "solver_corpus_live.tsv",
+            format!("{}\t{}", clean, solver::format_answer(a)),
+        ),
+        None => ("solver_corpus_unsolved.tsv", clean),
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(name))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 fn candidate_answers(runs: &[solver::Solved], first: Option<f64>) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
+    // A confident rules answer leads: the rules are deterministic and have
+    // never been wrong on the labeled corpus, while model majorities have
+    // outvoted them into refused guesses. A wrong rules guess costs one
+    // /verify call and the loop moves on to the model candidates anyway.
+    // Weak "total"-cue rules stay demoted — models decide those.
+    for run in runs {
+        if run.weak_total {
+            continue;
+        }
+        if let Some((_, Some(v))) = run.votes.iter().find(|(who, _)| who == "rules") {
+            push_candidate(*v, &mut out, &mut seen);
+        }
+    }
     if let Some(f) = first {
         push_candidate(f, &mut out, &mut seen);
     }
@@ -1488,12 +1539,19 @@ mod tests {
             ("gpt", Some(10.0)),
         ]);
         let fallback = run(vec![("groq", Some(42.0)), ("coarena", Some(10.0))]);
-        // The adopted consensus (10.00, two model votes) leads; 40.00 has
-        // rules weight two but only one voter; 42.00 trails.
+        // A confident rules answer (40.00) leads even though the adopted
+        // consensus says 10.00; the rest rank by support.
         assert_eq!(
             candidate_answers(&[primary, fallback], Some(10.0)),
-            vec![10.0, 40.0, 42.0]
+            vec![40.0, 10.0, 42.0]
         );
+    }
+
+    #[test]
+    fn candidate_answers_keep_weak_rules_answers_demoted() {
+        let mut weak = run(vec![("rules", Some(40.0)), ("m1", Some(10.0))]);
+        weak.weak_total = true;
+        assert_eq!(candidate_answers(&[weak], Some(10.0)), vec![10.0, 40.0]);
     }
 
     #[test]
