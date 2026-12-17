@@ -247,13 +247,14 @@ async fn generate_image_gemini(request: &ImageGenRequest) -> Result<ImageGenResu
 
 /// Generate images via the Hugging Face free Inference Providers tier.
 ///
-/// Requires `HUGGING_FACE_API_KEY` or `HF_TOKEN`. Each provider exposes an
+/// Requires `HUGGINGFACE_API_KEY`, `HUGGING_FACE_API_KEY` or `HF_TOKEN`. Each provider exposes an
 /// OpenAI-compatible `POST /{provider}/v1/images/generations` on the HF router;
 /// the response is `{data: [{b64_json}]}` — the same envelope OpenAI returns.
 async fn generate_image_huggingface(request: &ImageGenRequest) -> Result<ImageGenResult, String> {
-    let api_key = std::env::var("HUGGING_FACE_API_KEY")
+    let api_key = std::env::var("HUGGINGFACE_API_KEY")
+        .or_else(|_| std::env::var("HUGGING_FACE_API_KEY"))
         .or_else(|_| std::env::var("HF_TOKEN"))
-        .map_err(|_| "HUGGING_FACE_API_KEY/HF_TOKEN not set".to_string())?;
+        .map_err(|_| "HUGGINGFACE_API_KEY/HF_TOKEN not set".to_string())?;
 
     let client = reqwest::Client::new();
     let mut errors = Vec::new();

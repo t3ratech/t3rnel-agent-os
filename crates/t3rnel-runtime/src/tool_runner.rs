@@ -1563,7 +1563,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         // --- Image generation tool ---
         ToolDefinition {
             name: "image_generate".to_string(),
-            description: "Generate images from a text prompt. Tries each configured provider in order: OpenAI (OPENAI_API_KEY), Gemini free tier (GEMINI_API_KEY/GOOGLE_API_KEY), Hugging Face free inference (HUGGING_FACE_API_KEY/HF_TOKEN), then Cloudflare Workers AI. Generated images are saved to the workspace output/ directory.".to_string(),
+            description: "Generate images from a text prompt. Tries each configured provider in order: OpenAI (OPENAI_API_KEY), Gemini free tier (GEMINI_API_KEY/GOOGLE_API_KEY), Hugging Face free inference (HUGGINGFACE_API_KEY/HF_TOKEN), then Cloudflare Workers AI. Generated images are saved to the workspace output/ directory.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {

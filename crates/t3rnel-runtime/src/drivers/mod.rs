@@ -191,7 +191,7 @@ fn provider_defaults(provider: &str) -> Option<ProviderDefaults> {
         }),
         "huggingface" => Some(ProviderDefaults {
             base_url: HUGGINGFACE_BASE_URL,
-            api_key_env: "HF_API_KEY",
+            api_key_env: "HUGGINGFACE_API_KEY",
             key_required: true,
         }),
         "xai" => Some(ProviderDefaults {
