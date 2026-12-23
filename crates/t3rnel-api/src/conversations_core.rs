@@ -55,6 +55,19 @@ pub async fn emit_lifecycle(
     let _ = service.emit(env).await;
 }
 
+/// Whether a webhook target may be sent the bearer token: https anywhere, or
+/// plain http to this machine. Anything else would put the token on the wire.
+fn may_carry_bearer(target: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(target) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => true,
+        "http" => matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+        _ => false,
+    }
+}
+
 /// [`ChannelSender`] over the kernel's channel bridge: `deliver` maps
 /// `platform:target` onto `send_channel_message`. `#name` targets on Slack
 /// are resolved to remote ids through the directory + a name cache (§5.3).
@@ -76,6 +89,44 @@ impl KernelChannelSender {
             slack_directory: tokio::sync::OnceCell::new(),
         }
     }
+
+    async fn deliver_webhook(&self, target: &str, payload: &str) -> Result<String, SendError> {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| SendError::retryable(format!("webhook client: {e}"), None))?;
+        let mut req = client
+            .post(target)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload.to_string());
+        if let Some(tok) = self
+            .kernel
+            .resolve_credential("T3RNEL_WEBHOOK_BEARER_TOKEN")
+            .or_else(|| std::env::var("T3RNEL_WEBHOOK_BEARER_TOKEN").ok())
+        {
+            if !tok.is_empty() {
+                if !may_carry_bearer(target) {
+                    return Err(SendError::permanent(
+                        "webhook target must be https (or loopback) when T3RNEL_WEBHOOK_BEARER_TOKEN is set",
+                    ));
+                }
+                req = req.bearer_auth(tok);
+            }
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| SendError::retryable(format!("webhook transport error: {e}"), None))?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(format!("webhook-{}", chrono::Utc::now().timestamp_millis()));
+        }
+        if status.is_client_error() && status.as_u16() != 429 {
+            return Err(SendError::permanent(format!("webhook HTTP {status}")));
+        }
+        Err(SendError::retryable(format!("webhook HTTP {status}"), None))
+    }
 }
 
 #[async_trait::async_trait]
@@ -89,6 +140,9 @@ impl ChannelSender for KernelChannelSender {
     ) -> Result<String, SendError> {
         if platform == "whatsapp" {
             return self.deliver_whatsapp(target, text).await;
+        }
+        if platform == "webhook" {
+            return self.deliver_webhook(target, text).await;
         }
         let recipient = if platform == "slack" && target.starts_with('#') {
             self.resolve_slack_channel(&target[1..]).await?
@@ -766,6 +820,19 @@ pub fn router(state: ConversationsCoreState) -> Router {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_webhook_token_never_leaves_in_clear_text() {
+        use super::may_carry_bearer as may;
+        assert!(may("https://hooks.example.com/in"));
+        assert!(may("http://127.0.0.1:8787/hook"));
+        assert!(may("http://localhost/hook"));
+        assert!(may("http://[::1]:9/hook"));
+        assert!(!may("http://hooks.example.com/in"));
+        assert!(!may("http://127.0.0.1.example.com/in"));
+        assert!(!may("http://localhost@example.com/in"));
+        assert!(!may("hooks.example.com/in"));
+    }
+
     #[test]
     fn a_disconnected_slack_adapter_is_an_outage_not_a_missing_channel() {
         use super::is_permanent_slack_error as perm;
