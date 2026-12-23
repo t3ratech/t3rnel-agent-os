@@ -81,15 +81,7 @@ impl JournaldCollector {
         let mut out = Vec::new();
         let now_epoch = Utc::now().timestamp();
         for unit in self.units.clone() {
-            let since = self
-                .cursors
-                .get(&unit.unit)
-                .map(|ts| {
-                    chrono::DateTime::from_timestamp(*ts, 0)
-                        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
-                        .unwrap_or_else(|| "10 min ago".into())
-                })
-                .unwrap_or_else(|| "10 min ago".into());
+            let since = since_arg(self.cursors.get(&unit.unit).copied());
             // Cursor taken BEFORE the read: a gap loses logs, an overlap only
             // repeats a second (same trade-off as loki_ship.py).
             match self.read_unit(&unit, &since).await {
@@ -142,6 +134,17 @@ impl JournaldCollector {
     }
 }
 
+/// `journalctl --since` argument for a stored cursor. The cursor is a UTC epoch,
+/// and a wall-clock string would be read as *local* time: on a UTC+2 host every
+/// poll re-read two hours of history and fed each old line to the alert engine
+/// again, so one journal line counted once per poll. `@<epoch>` has no zone.
+fn since_arg(cursor_epoch: Option<i64>) -> String {
+    match cursor_epoch {
+        Some(ts) => format!("@{ts}"),
+        None => "10 min ago".into(),
+    }
+}
+
 /// Remove ANSI escape sequences so level markers match regardless of
 /// color/tracing styling. Handles CSI (`ESC [ params final-byte`) and
 /// single-char escapes (`ESC <char>`); other bytes pass through.
@@ -184,6 +187,21 @@ fn utf8_len(first: u8) -> usize {
     }
 }
 
+/// The first `level=<word>` token in a line, when it names a known level.
+fn stated_level(line: &str) -> Option<t3rnel_conversations::Severity> {
+    use t3rnel_conversations::Severity;
+    let lower = line.to_lowercase();
+    let at = lower.find("level=")? + "level=".len();
+    let word: String = lower[at..].chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    match word.as_str() {
+        "critical" | "fatal" => Some(Severity::Critical),
+        "error" => Some(Severity::Error),
+        "warn" | "warning" => Some(Severity::Warn),
+        "info" => Some(Severity::Info),
+        _ => None,
+    }
+}
+
 /// Heuristic level classification for journal lines. Our Rust services log
 /// through tracing (`INFO`/`WARN`/`ERROR` tokens); Node/python services vary.
 /// Conservative: only upgrades on explicit markers, defaults to Info.
@@ -193,6 +211,14 @@ pub fn classify_level(line: &str) -> t3rnel_conversations::Severity {
     // so " WARN " never matches the raw text and warn lines mentioning
     // "error" in the message get upgraded to Error by the fallback below.
     let clean = strip_ansi(line);
+    // A level the emitter states itself (`level=warn`) beats words in the
+    // message body: a provider error text such as "Groq API error 429" would
+    // otherwise match the " ERROR " marker below and turn a recovered failover
+    // into an error. The first `level=` token wins, so a quoted message after
+    // it cannot override it.
+    if let Some(sev) = stated_level(&clean) {
+        return sev;
+    }
     let upper = clean.to_ascii_uppercase();
     // Whole-word-ish markers first.
     for (marker, sev) in [
@@ -231,6 +257,31 @@ pub fn classify_level(line: &str) -> t3rnel_conversations::Severity {
 mod tests {
     use super::*;
     use t3rnel_conversations::Severity;
+
+    #[test]
+    fn since_is_an_epoch_so_the_host_timezone_cannot_shift_it() {
+        assert_eq!(since_arg(Some(1_797_411_690)), "@1797411690");
+        assert_eq!(since_arg(None), "10 min ago");
+    }
+
+    #[test]
+    fn a_stated_level_beats_the_word_error_in_the_message() {
+        // The gateway's failed-attempt line: the router fails over, so it is a
+        // warning, although the provider's message says "error".
+        let attempt = "[Proxy] 08:41:16 fail 0543c7 a0 groq - openai/gpt-oss-120b lat=295ms level=warn err=\"Groq API error 429: Rate limit reached\"";
+        assert_eq!(classify_level(attempt), Severity::Warn);
+        // Without a stated level the same text still reads as an error.
+        let bare = attempt.replace("level=warn ", "");
+        assert_eq!(classify_level(&bare), Severity::Error);
+        // A request that failed outright says so.
+        assert_eq!(
+            classify_level("[FallbackLoop] level=error request failed after 3 attempt(s): provider_error 502"),
+            Severity::Error
+        );
+        // The first stated level wins over one quoted later in the message.
+        assert_eq!(classify_level("x level=info err=\"level=error\""), Severity::Info);
+        assert_eq!(classify_level("odd level=banana error happened"), Severity::Error);
+    }
 
     #[test]
     fn ansi_wrapped_warn_stays_warn() {

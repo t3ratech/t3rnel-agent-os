@@ -634,6 +634,32 @@ fn render_route(format: RouteFormat, platform: &str, env: &Envelope) -> String {
 }
 
 fn render_for(platform: &str, env: &Envelope) -> String {
+    if platform == "webhook" {
+        let source_label = match &env.source {
+            crate::Source::Core => "core",
+            crate::Source::Plugin(id) => id.as_str(),
+            crate::Source::Agent(k) => k.as_str(),
+            crate::Source::Telemetry(id) => id.as_str(),
+        };
+        let mut data = serde_json::from_str::<serde_json::Value>(&env.body).unwrap_or_else(|_| {
+            serde_json::json!({
+                "title": env.title,
+                "body": env.body,
+            })
+        });
+        if let Some(obj) = data.as_object_mut() {
+            if !env.title.is_empty() && !obj.contains_key("title") {
+                obj.insert("title".to_string(), serde_json::Value::String(env.title.clone()));
+            }
+        }
+        return serde_json::json!({
+            "kind": env.kind,
+            "source": source_label,
+            "id": env.id.to_string(),
+            "data": data,
+        })
+        .to_string();
+    }
     let body = match platform {
         "slack" => render_slack_body(env.trust, &env.body),
         _ => env.body.clone(),
@@ -730,6 +756,21 @@ mod tests {
     use super::*;
     use crate::envelope::{Severity, Source};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_webhook_gets_a_json_envelope_with_the_body_parsed_when_it_can_be() {
+        let mut env = Envelope::new(Source::Plugin("org.a".into()), "job.done".to_string());
+        env.title = "Built".into();
+        env.body = r#"{"count":2}"#.into();
+        let v: serde_json::Value = serde_json::from_str(&render_for("webhook", &env)).unwrap();
+        assert_eq!(v["kind"], "job.done");
+        assert_eq!(v["source"], "org.a");
+        assert_eq!(v["data"], serde_json::json!({"count": 2, "title": "Built"}));
+
+        env.body = "plain words".into();
+        let v: serde_json::Value = serde_json::from_str(&render_for("webhook", &env)).unwrap();
+        assert_eq!(v["data"], serde_json::json!({"title": "Built", "body": "plain words"}));
+    }
 
     struct MockSender {
         calls: AtomicUsize,

@@ -59,6 +59,10 @@ const DEFAULT_BASE: &str = "https://www.moltbook.com/api/v1";
 /// The Model Watch role whose working models read challenges.
 const SOLVER_ROLE: &str = "moltbook_reader";
 const DEFAULT_LLM_BASE: &str = "http://127.0.0.1:3001/v1";
+/// Sent to the model gateway so its request log names this caller. A bare
+/// `reqwest::Client` sends no User-Agent, and the gateway then cannot tell the
+/// challenge solver from any other local client.
+const LLM_USER_AGENT: &str = concat!("t3rnel-social-moltbook/", env!("CARGO_PKG_VERSION"));
 /// Public post URL shape — the API origin is `…/api/v1`, the web page is not.
 const POST_URL_PREFIX: &str = "https://www.moltbook.com/post/";
 /// The old queue waited 180s after a 429 (Moltbook allows one post per 2.5
@@ -476,6 +480,7 @@ impl MoltbookProvider {
         let mut req = self
             .client
             .post(format!("{base}/chat/completions"))
+            .header(reqwest::header::USER_AGENT, LLM_USER_AGENT)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .json(&body)
             .timeout(MODEL_TIMEOUT);
@@ -1134,7 +1139,7 @@ fn wrong_answer(e: &SocialError) -> bool {
 
 fn push_candidate(v: f64, out: &mut Vec<f64>, seen: &mut Vec<String>) {
     let key = solver::format_answer(v);
-    if !seen.iter().any(|s| *s == key) {
+    if !seen.contains(&key) {
         seen.push(key);
         out.push(v);
     }
@@ -1571,5 +1576,33 @@ mod tests {
         assert!(!wrong_answer(&SocialError::PlatformError(
             "moltbook POST /verify HTTP 400: challenge expired".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn the_gateway_request_names_its_caller() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let body = r#"{"choices":[{"finish_reason":"stop","message":{"content":"42"}}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
+        });
+        let got = MoltbookProvider::new()
+            .ask_model_at(&base, None, "gpt-oss-120b", "two plus forty")
+            .await;
+        assert_eq!(got, Some(42.0));
+        let request = server.await.unwrap();
+        assert!(
+            request.contains(&format!("user-agent: {}", LLM_USER_AGENT.to_ascii_lowercase())),
+            "gateway request carried no caller name: {request}"
+        );
     }
 }
