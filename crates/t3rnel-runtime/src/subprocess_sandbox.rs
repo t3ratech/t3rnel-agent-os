@@ -394,63 +394,41 @@ pub async fn kill_process_tree(pid: u32, grace_ms: u64) -> Result<bool, String> 
     }
 }
 
+/// The process id as the kernel takes it; `None` for 0 and 1 (which, negated, name this process's
+/// own group and every process of the user) and for numbers that would turn negative.
+#[cfg(unix)]
+fn signal_target(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|p| *p > 1)
+}
+
+/// Signal the group led by `target`, or the process alone when it leads no group.
+///
+/// This calls the kernel directly. The `kill` program of procps-ng 4.0.4 reads only the first
+/// digit of `-1669888`, so `kill -TERM -1669888` stopped every process of the user (ISSUE-836).
+#[cfg(unix)]
+fn signal_tree(target: libc::pid_t, signal: libc::c_int) -> bool {
+    // SAFETY: kill(2) takes two integers and touches no memory; `signal_target` keeps `target` above 1.
+    unsafe { libc::kill(-target, signal) == 0 || libc::kill(target, signal) == 0 }
+}
+
 #[cfg(unix)]
 async fn kill_tree_unix(pid: u32, grace_ms: u64) -> Result<bool, String> {
-    use tokio::process::Command;
+    let target =
+        signal_target(pid).ok_or_else(|| format!("{pid} does not name one process to stop"))?;
 
-    let pid_i32 = pid as i32;
-
-    // Try to kill the process group first (negative PID).
-    // This kills the process and all its children.
-    let group_kill = Command::new("kill")
-        .args(["-TERM", &format!("-{pid_i32}")])
-        .output()
-        .await;
-
-    if group_kill.is_err() {
-        // Fallback: kill just the process.
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output()
-            .await;
-    }
-
-    // Wait for grace period.
+    signal_tree(target, libc::SIGTERM);
     tokio::time::sleep(std::time::Duration::from_millis(grace_ms)).await;
 
-    // Check if still alive.
-    let check = Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .output()
-        .await;
-
-    match check {
-        Ok(output) if output.status.success() => {
-            // Still alive — force kill.
-            tracing::warn!(
-                pid,
-                "Process still alive after grace period, sending SIGKILL"
-            );
-
-            // Try group kill first.
-            let _ = Command::new("kill")
-                .args(["-9", &format!("-{pid_i32}")])
-                .output()
-                .await;
-
-            // Also try direct kill.
-            let _ = Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .output()
-                .await;
-
-            Ok(true)
-        }
-        _ => {
-            // Process is already dead (kill -0 failed = no such process).
-            Ok(true)
-        }
+    // Signal 0 only asks whether the process is still there.
+    // SAFETY: as in `signal_tree`.
+    if unsafe { libc::kill(target, 0) } == 0 {
+        tracing::warn!(
+            pid,
+            "Process still alive after grace period, sending SIGKILL"
+        );
+        signal_tree(target, libc::SIGKILL);
     }
+    Ok(true)
 }
 
 #[cfg(windows)]
@@ -763,6 +741,82 @@ mod tests {
         // Verify the capping logic used in kill_process_tree.
         let capped = 100_000u64.min(MAX_GRACE_MS);
         assert_eq!(capped, 60_000);
+    }
+
+    // The next tests never reach the kernel with a number below 2: that would end the session of
+    // whoever runs them, which is what ISSUE-836 did.
+    #[cfg(unix)]
+    #[test]
+    fn numbers_that_name_more_than_one_process_are_never_signalled() {
+        assert_eq!(signal_target(1_669_888), Some(1_669_888));
+        for pid in [0, 1, u32::MAX, i32::MAX as u32 + 1] {
+            assert_eq!(
+                signal_target(pid),
+                None,
+                "{pid} would reach processes nobody named"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refusing_a_number_is_an_error_and_not_a_silent_success() {
+        assert!(kill_process_tree(1, 0).await.is_err());
+        assert!(kill_process_tree(0, 0).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_group_leaves_other_processes_running() {
+        use std::os::unix::process::ExitStatusExt;
+        let sleeper = || {
+            tokio::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .expect("sleep did not start")
+        };
+        let (mut named, mut bystander) = (sleeper(), sleeper());
+        kill_child_tree(&mut named, 50).await.unwrap();
+        let status = named.wait().await.unwrap();
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGTERM),
+            "the named group was not stopped"
+        );
+        assert!(
+            bystander.try_wait().unwrap().is_none(),
+            "a process outside the group was stopped too"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_group_stops_the_children_of_its_leader_too() {
+        use tokio::io::AsyncReadExt;
+        let mut leader = tokio::process::Command::new("sh")
+            .args(["-c", "sleep 30 & echo started; wait"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sh did not start");
+        let mut out = leader.stdout.take().unwrap();
+        let mut first = [0u8; 8];
+        out.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"started\n", "the child was never started");
+
+        kill_child_tree(&mut leader, 50).await.unwrap();
+        // The child holds the same pipe, so it only closes once the child is gone as well.
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            out.read_to_end(&mut rest),
+        )
+        .await
+        .expect("the child of the stopped process is still running")
+        .unwrap();
     }
 
     #[tokio::test]

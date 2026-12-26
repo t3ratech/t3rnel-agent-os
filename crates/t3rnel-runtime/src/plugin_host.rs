@@ -365,6 +365,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap();
@@ -382,6 +383,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -445,6 +447,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();

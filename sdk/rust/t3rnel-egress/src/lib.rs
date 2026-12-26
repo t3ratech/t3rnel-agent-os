@@ -136,7 +136,14 @@ pub struct ProxyRequest {
     pub content_length: Option<u64>,
     /// True when the plugin asked for chunked transfer encoding.
     pub transfer_encoding_chunked: bool,
+    /// How long this request may take; `None` keeps the proxy's own limit.
+    /// Never more than [`MAX_REQUEST_TIMEOUT`].
+    pub timeout: Option<Duration>,
 }
+
+/// The longest a plugin may keep one request open. A model that writes a post
+/// needs up to a minute and a half.
+pub const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The response handed back to the plugin. Echoed secrets are replaced by
 /// their `secret:NAME` references in `body`, `headers` and `blocked_redirects`.
@@ -517,11 +524,12 @@ impl PluginProxy {
         &self,
         parsed: &ParsedUrl,
         pinned: &[SocketAddr],
+        timeout: Duration,
     ) -> Result<reqwest::Client, ProxyError> {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .timeout(self.timeout)
+            .timeout(timeout)
             .connect_timeout(self.connect_timeout);
         if parsed.host.parse::<IpAddr>().is_err() {
             builder = builder.resolve_to_addrs(&parsed.host, pinned);
@@ -640,7 +648,11 @@ impl PluginProxy {
         }
 
         // 7. Forward — never follow redirects, always pinned and time-boxed.
-        let client = self.client_for(&parsed, &pinned)?;
+        let client = self.client_for(
+            &parsed,
+            &pinned,
+            req.timeout.map_or(self.timeout, |t| t.min(MAX_REQUEST_TIMEOUT)),
+        )?;
         let mut rb = client.request(
             reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| ProxyError::BadUrl)?,
             &signed_url,
@@ -903,6 +915,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -932,6 +945,7 @@ mod tests {
                 body: Some(b"{}".to_vec()),
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -948,6 +962,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -971,6 +986,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -991,6 +1007,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -1011,6 +1028,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -1034,6 +1052,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -1058,6 +1077,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap_err();
@@ -1082,6 +1102,7 @@ mod tests {
             body: Some(b"12345".to_vec()),
             content_length: None,
             transfer_encoding_chunked: false,
+            timeout: None,
         };
         let r = ProxyRequest {
             url: base.url.clone(),
@@ -1090,6 +1111,7 @@ mod tests {
             body: Some(b"12345".to_vec()),
             content_length: Some(4),
             transfer_encoding_chunked: false,
+            timeout: None,
         };
         let err = proxy.request(&r).await.unwrap_err();
         assert!(matches!(err, ProxyError::BadFraming), "{err:?}");
@@ -1100,6 +1122,7 @@ mod tests {
             body: Some(b"12345".to_vec()),
             content_length: None,
             transfer_encoding_chunked: true,
+            timeout: None,
         };
         let err = proxy.request(&r2).await.unwrap_err();
         assert!(matches!(err, ProxyError::BadFraming), "{err:?}");
@@ -1147,6 +1170,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap();
@@ -1192,6 +1216,7 @@ mod tests {
                 body: None,
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await
             .unwrap();
@@ -1244,6 +1269,7 @@ mod tests {
             body: None,
             content_length: None,
             transfer_encoding_chunked: false,
+            timeout: None,
         }
     }
 
@@ -1450,6 +1476,33 @@ mod tests {
         let err = proxy.request(&get(format!("http://127.0.0.1:{port}/"))).await.unwrap_err();
         assert!(matches!(err, ProxyError::Upstream(_)), "{err:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "timeout did not apply");
+    }
+
+    #[tokio::test]
+    async fn a_request_may_ask_for_more_or_less_time_than_the_default() {
+        // Answers after 600 ms; the proxy's own limit is 300 ms.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = sock.read(&mut [0u8; 2048]).await;
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                        .await;
+                });
+            }
+        });
+        let mut proxy = PluginProxy::new("org.test.p", vec![open_rule(port, &["*"])], vec![], resolver());
+        let ask = |timeout| ProxyRequest { timeout, ..get(format!("http://127.0.0.1:{port}/")) };
+        proxy.timeout = Duration::from_millis(300);
+        assert!(proxy.request(&ask(None)).await.is_err(), "the default limit was not applied");
+        let slow = proxy.request(&ask(Some(Duration::from_secs(10)))).await.unwrap();
+        assert_eq!(slow.status, 200, "a slow answer inside the requested time was cut off");
+        proxy.timeout = Duration::from_secs(10);
+        assert!(proxy.request(&ask(Some(Duration::from_millis(300)))).await.is_err());
     }
 
     // ---- client identification -------------------------------------------------------------------

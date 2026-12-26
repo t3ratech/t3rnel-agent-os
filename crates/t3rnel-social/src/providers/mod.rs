@@ -7,6 +7,7 @@
 pub mod buffer;
 pub mod meta;
 pub mod moltbook;
+mod moltbook_memory;
 pub mod moltbook_solver;
 pub mod reddit;
 pub mod typefully;

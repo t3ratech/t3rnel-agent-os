@@ -237,6 +237,7 @@ fn host_net_fetch(state: &GuestState, params: &serde_json::Value) -> serde_json:
             body,
             content_length: None,
             transfer_encoding_chunked: false,
+            timeout: None,
         };
         return match state.tokio_handle.block_on(proxy.request(&req)) {
             Ok(resp) => json!({

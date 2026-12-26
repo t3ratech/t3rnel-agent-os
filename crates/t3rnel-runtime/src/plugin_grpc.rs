@@ -967,6 +967,8 @@ impl http_server::Http for PluginHostGrpc {
             },
             content_length: None,
             transfer_encoding_chunked: false,
+            timeout: (req.timeout_ms > 0)
+                .then(|| std::time::Duration::from_millis(u64::from(req.timeout_ms))),
         };
         let (resp, audit_id) = rt.host.http_audited(&proxy_req).await.map_err(|e| {
             let code = tonic::Code::from(crate::plugin_host::status_for_proxy_error(&e).code());

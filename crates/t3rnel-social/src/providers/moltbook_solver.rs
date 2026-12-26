@@ -53,9 +53,10 @@ const UNITS: [(&str, u32); 20] = [
     ("eighteen", 18),
     ("nineteen", 19),
 ];
-const TENS: [(&str, u32); 8] = [
+const TENS: [(&str, u32); 9] = [
     ("twenty", 20),
     ("thirty", 30),
+    ("threety", 30), // Moltbook writes it this way too
     ("forty", 40),
     ("fifty", 50),
     ("sixty", 60),
@@ -78,7 +79,7 @@ const SURE_SYMBOLS: [(&str, Op); 4] = [
     ("\u{f7}", Op::Div),
 ];
 /// `-` and `/` are also the noise scattered through words, so they only count
-/// when no word names the operation.
+/// when no word names the operation, "total" included.
 const WEAK_SYMBOLS: [(&str, Op); 4] = [
     ("-", Op::Sub),
     ("\u{2212}", Op::Sub),
@@ -517,7 +518,7 @@ fn operation_basis(text: &str) -> (Option<Op>, bool) {
         };
         return (op, false);
     }
-    if !weak.is_empty() && word_op.is_none() {
+    if !weak.is_empty() && word_op.is_none() && !says_total {
         let op = if weak.len() == 1 { Some(weak[0]) } else { None };
         return (op, false);
     }
@@ -853,6 +854,19 @@ mod tests {
             differ.len(),
             differ.first()
         );
+    }
+
+    /// Puzzles Moltbook sent between 8 and 25 Dec 2026 that the rules misread:
+    /// noise taken for a division or a subtraction, and "threety" for three.
+    #[test]
+    fn noise_between_the_numbers_does_not_outweigh_the_word_total() {
+        for (want, text) in [
+            (32.0, "A] LoOb.StErR'S ] ClAw^ FoRce~ Is {tWeNty} fIvE ~ nEu-TonS / AnD| A <RiVaL> LoOb.sstEr PuShEs} WiTh [sEvEn] NooTons, WhAt Is ThE ToTaL~ FoRcE?"),
+            (40.0, "A] lOoO bSsTtEeR^'s dO mIn AnT cLlA wW [eXxErTtSs tW/eNnTtY] sIiX nEeWwToOoNoNs ~ aNd {tHe} sU bMmIiSsIiVvEe cLlAaWw - eXxErTtSs fOoU rTtEeEn, / wHaT iS tHe tO tAaL fOrC e?"),
+            (58.0, "DuRiNg] a] doMiNaNcE- fIgHt, lO.oBstErS^ um lOoobsssster ClAwS scRaP^, ThE/ fiRsT lO.bStEr' s ClAw ApPlIiEs- tWeNtY fIiV/e NoOtOnS~ aNd{ tHe/ oThEr- clAw }aDdS tHrEeTy- tHrEe NooToNs|, WhAt'S< tHe/ ToTaL^ fOrCe>?"),
+        ] {
+            assert_eq!(solve(text), Some(want), "numbers {:?} in {text}", numbers_in(text));
+        }
     }
 
     // -- ensemble ------------------------------------------------------------

@@ -970,6 +970,7 @@ impl HostServices for InProcessHost {
                 body: req.body.clone(),
                 content_length: None,
                 transfer_encoding_chunked: false,
+                timeout: None,
             })
             .await;
         let target = audit_target(&req.url);

@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use super::moltbook_memory::{best_untried, PuzzleMemory};
 use super::moltbook_solver as solver;
 use crate::error::{SocialError, SocialResult};
 use crate::provider::{
@@ -527,161 +528,86 @@ impl MoltbookProvider {
         // challenge window; every stage budgets against what is left.
         let verify_started = Instant::now();
         const VERIFY_WINDOW: Duration = Duration::from_secs(280);
-        let models = Self::solver_models(credential);
-        let text = ch.text.clone();
-        let mut solved = solver::solve_challenge(
-            &ch.text,
-            &models,
-            |m| {
-                let text = text.clone();
-                async move { self.ask_model(credential, &m, &text).await }
-            },
-            SOLVE_BUDGET,
-        )
-        .await;
-        // Every solver run feeds the candidate pool: a refused guess hands
-        // the challenge to the next answer instead of abandoning the post.
-        let mut runs = vec![solved.clone()];
-        let mut fallbacks_ran = false;
-        // Fallbacks engage when the primary chain cannot vouch for its
-        // answer: no answer at all, or an answer no model corroborated
-        // (a lone rules guess loses on word problems).
-        if solved.answer.is_none() || !solved.agreed {
-            fallbacks_ran = true;
-            for fb in self
-                .fallback_solves(credential, &ch.text, verify_started, VERIFY_WINDOW)
-                .await
-            {
-                // Adopt when it improves on what we had: any answer beats
-                // none; an agreed answer replaces an uncorroborated guess.
-                let adopt = match (&solved.answer, &fb.answer) {
-                    (None, Some(_)) => true,
-                    (Some(_), Some(_)) => !solved.agreed && fb.agreed,
-                    _ => false,
-                };
-                if adopt {
-                    tracing::info!(
-                        votes = ?fb.votes,
-                        "moltbook challenge answered by fallback solver"
-                    );
-                    solved = fb.clone();
-                }
-                runs.push(fb);
+        let memory = PuzzleMemory::open();
+        let known = memory.recall(&ch.text);
+        let (answer, how) = match known.accepted {
+            Some(a) => (Some(a), "remembered".to_string()),
+            None => {
+                let runs = self
+                    .read_challenge(credential, &ch.text, verify_started, VERIFY_WINDOW)
+                    .await;
+                let votes: Vec<_> = runs.iter().flat_map(|r| r.votes.clone()).collect();
+                (
+                    best_untried(&ch.text, &candidate_answers(&runs, adopted(&runs)), &known.refused),
+                    format!("votes {votes:?}"),
+                )
             }
-        }
-        let mut candidates = candidate_answers(&runs, solved.answer);
-        if candidates.is_empty() {
-            record_solver_corpus(&ch.text, None);
-            tracing::warn!(
-                votes = ?solved.votes,
-                challenge = %ch.text.chars().take(220).collect::<String>(),
-                "moltbook challenge unanswered; abandoning post"
-            );
+        };
+        let excerpt: String = ch.text.chars().take(220).collect();
+        let Some(answer) = answer else {
+            memory.unsolved(&ch.text);
+            tracing::warn!(%how, challenge = %excerpt, "moltbook challenge unanswered; abandoning post");
             if let Some(id) = abandon_id {
                 self.abandon(credential, id).await;
             }
             return Err(SocialError::Verification(format!(
-                "no reader produced an answer (votes {:?})",
-                solved.votes
+                "no reader produced an answer ({how})"
             )));
+        };
+        let sent = self
+            .post(
+                credential,
+                "/verify",
+                &json!({
+                    "verification_code": ch.code,
+                    "answer": solver::format_answer(answer),
+                }),
+            )
+            .await;
+        let Err(e) = sent else {
+            memory.accepted(&ch.text, answer);
+            tracing::info!(answer = solver::format_answer(answer), %how, "moltbook challenge accepted");
+            return Ok(());
+        };
+        // Only "Incorrect answer" says anything about the answer; a rate limit
+        // or an expired challenge must not teach us to avoid a right one.
+        if wrong_answer(&e) {
+            memory.refused(&ch.text, answer);
         }
-        // Submit candidates best-first. "Incorrect answer" means the guess
-        // was wrong, not that the challenge is dead — try the next reader's
-        // answer. Any other refusal (rate limit, expired challenge,
-        // transport) ends the loop: retrying those only burns rate budget.
-        let mut refused: Vec<String> = Vec::new();
-        let mut idx = 0;
-        while idx < candidates.len() {
-            if verify_started.elapsed() >= VERIFY_WINDOW {
-                break;
-            }
-            let answer = candidates[idx];
-            idx += 1;
-            let sent = self
-                .post(
-                    credential,
-                    "/verify",
-                    &json!({
-                        "verification_code": ch.code,
-                        "answer": solver::format_answer(answer),
-                    }),
-                )
-                .await;
-            match sent {
-                Ok(_) => {
-                    record_solver_corpus(&ch.text, Some(answer));
-                    tracing::info!(
-                        answer = solver::format_answer(answer),
-                        agreed = solved.agreed,
-                        weak_total = solved.weak_total,
-                        overrode_rules = solved.overrode_rules(),
-                        "moltbook challenge accepted"
-                    );
-                    return Ok(());
-                }
-                Err(e) if wrong_answer(&e) => {
-                    tracing::info!(
-                        answer = solver::format_answer(answer),
-                        "moltbook refused candidate answer; trying next"
-                    );
-                    refused.push(format!("{} ({e})", solver::format_answer(answer)));
-                    if !fallbacks_ran {
-                        // The agreed primary guess was wrong: spend the
-                        // remaining window collecting fallback answers too.
-                        fallbacks_ran = true;
-                        for fb in self
-                            .fallback_solves(
-                                credential,
-                                &ch.text,
-                                verify_started,
-                                VERIFY_WINDOW,
-                            )
-                            .await
-                        {
-                            runs.push(fb);
-                        }
-                        for c in candidate_answers(&runs, None) {
-                            let key = solver::format_answer(c);
-                            if !candidates
-                                .iter()
-                                .any(|x| solver::format_answer(*x) == key)
-                            {
-                                candidates.push(c);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    record_solver_corpus(&ch.text, None);
-                    if let Some(id) = abandon_id {
-                        self.abandon(credential, id).await;
-                    }
-                    // The challenge text goes into the error: with it a
-                    // refused answer can be replayed against the solver and
-                    // fixed; without it the next failure is as opaque as
-                    // this one.
-                    return Err(SocialError::Verification(format!(
-                        "Moltbook refused {} after {} candidate(s) (agreed={}, votes {:?}, weak_total={}): {e} [challenge: {}]",
-                        solver::format_answer(answer),
-                        refused.len() + 1,
-                        solved.agreed,
-                        solved.votes,
-                        solved.weak_total,
-                        ch.text.chars().take(220).collect::<String>()
-                    )));
-                }
-            }
-        }
-        record_solver_corpus(&ch.text, None);
+        memory.unsolved(&ch.text);
         if let Some(id) = abandon_id {
             self.abandon(credential, id).await;
         }
+        // The challenge text goes into the error: with it a refused answer can
+        // be replayed against the solver and fixed.
         Err(SocialError::Verification(format!(
-            "all {} candidate answer(s) refused: {} [challenge: {}]",
-            refused.len(),
-            refused.join("; "),
-            ch.text.chars().take(220).collect::<String>()
+            "Moltbook refused {} ({how}): {e} [challenge: {excerpt}]",
+            solver::format_answer(answer)
         )))
+    }
+
+    /// Ask the rules and the models about a puzzle we have no answer for. The
+    /// fallback solvers join in when no second reader backs the first answer.
+    async fn read_challenge(
+        &self,
+        credential: &Credential,
+        text: &str,
+        started: Instant,
+        window: Duration,
+    ) -> Vec<solver::Solved> {
+        let first = solver::solve_challenge(
+            text,
+            &Self::solver_models(credential),
+            |m| async move { self.ask_model(credential, &m, text).await },
+            SOLVE_BUDGET,
+        )
+        .await;
+        let settled = first.answer.is_some() && first.agreed;
+        let mut runs = vec![first];
+        if !settled {
+            runs.extend(self.fallback_solves(credential, text, started, window).await);
+        }
+        runs
     }
 
     /// Run every configured fallback endpoint against the challenge inside
@@ -1131,8 +1057,8 @@ impl SocialProvider for MoltbookProvider {
 }
 
 /// Moltbook's only "wrong guess" signal is HTTP 400 "Incorrect answer".
-/// Any other refusal (rate limit, expired challenge, transport) ends the
-/// retry loop — resubmitting those only burns the account's rate budget.
+/// Any other refusal (rate limit, expired challenge, transport) says nothing
+/// about the answer.
 fn wrong_answer(e: &SocialError) -> bool {
     e.to_string().to_lowercase().contains("incorrect answer")
 }
@@ -1145,52 +1071,24 @@ fn push_candidate(v: f64, out: &mut Vec<f64>, seen: &mut Vec<String>) {
     }
 }
 
+/// The answer to lead with: one that a second reader backed, else the first.
+fn adopted(runs: &[solver::Solved]) -> Option<f64> {
+    runs.iter()
+        .find(|r| r.agreed && r.answer.is_some())
+        .or_else(|| runs.iter().find(|r| r.answer.is_some()))
+        .and_then(|r| r.answer)
+}
+
 /// Every distinct numeric answer the solvers produced, best-supported
 /// first: `first` (the adopted consensus) leads, the rest rank by
 /// independent votes — rules worth two, matching `solve_challenge`'s
-/// tally — ties broken by who answered first. A refused submission hands
-/// the challenge to the next candidate instead of abandoning the post.
-/// Feed every real challenge back into the solver corpus so the rules
-/// engine's test surface keeps growing with what Moltbook actually sends.
-/// A success records `text\tanswer` — the same shape as
-/// `tests/fixtures/solver_corpus.tsv` — under `$T3RNEL_HOME/social/`; any
-/// failure records the bare text in `solver_corpus_unsolved.tsv` for later
-/// labeling. Best-effort: corpus bookkeeping must never fail a publish.
-fn record_solver_corpus(text: &str, answer: Option<f64>) {
-    use std::io::Write;
-    let home = std::env::var_os("T3RNEL_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(".t3rnel"))
-        });
-    let Some(home) = home else { return };
-    let dir = home.join("social");
-    let _ = std::fs::create_dir_all(&dir);
-    let clean: String = text.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
-    let (name, line) = match answer {
-        Some(a) => (
-            "solver_corpus_live.tsv",
-            format!("{}\t{}", clean, solver::format_answer(a)),
-        ),
-        None => ("solver_corpus_unsolved.tsv", clean),
-    };
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(name))
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
+/// tally — ties broken by who answered first.
 fn candidate_answers(runs: &[solver::Solved], first: Option<f64>) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     // A confident rules answer leads: the rules are deterministic and have
     // never been wrong on the labeled corpus, while model majorities have
-    // outvoted them into refused guesses. A wrong rules guess costs one
-    // /verify call and the loop moves on to the model candidates anyway.
+    // outvoted them into refused guesses.
     // Weak "total"-cue rules stay demoted — models decide those.
     for run in runs {
         if run.weak_total {

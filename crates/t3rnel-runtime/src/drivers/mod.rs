@@ -935,8 +935,36 @@ mod tests {
     fn test_provider_defaults_huggingface() {
         let d = provider_defaults("huggingface").unwrap();
         assert_eq!(d.base_url, "https://router.huggingface.co/v1");
-        assert_eq!(d.api_key_env, "HF_API_KEY");
+        assert_eq!(d.api_key_env, "HUGGINGFACE_API_KEY");
         assert!(d.key_required);
+    }
+
+    /// The catalogue decides whether a provider shows as configured, and the driver
+    /// reads the key. When they name different variables a working key shows as missing.
+    #[test]
+    fn the_catalogue_and_the_driver_read_the_same_key_for_every_provider() {
+        let catalog = crate::model_catalog::ModelCatalog::new();
+        let mut compared = 0;
+        let mut different = Vec::new();
+        for p in catalog.list_providers() {
+            // Copilot signs in with a device flow: the driver names its client id,
+            // the catalogue names the token the sign-in produces.
+            if p.id == "github-copilot" {
+                continue;
+            }
+            let Some(d) = provider_defaults(&p.id) else {
+                continue;
+            };
+            compared += 1;
+            if d.api_key_env != p.api_key_env {
+                different.push(format!(
+                    "{}: catalogue {:?}, driver {:?}",
+                    p.id, p.api_key_env, d.api_key_env
+                ));
+            }
+        }
+        assert!(compared >= 30, "only {compared} providers were compared");
+        assert!(different.is_empty(), "key names differ: {different:#?}");
     }
 
     #[test]

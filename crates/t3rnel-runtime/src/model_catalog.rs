@@ -762,7 +762,7 @@ fn builtin_providers() -> Vec<ProviderInfo> {
         ProviderInfo {
             id: "huggingface".into(),
             display_name: "Hugging Face".into(),
-            api_key_env: "HF_API_KEY".into(),
+            api_key_env: "HUGGINGFACE_API_KEY".into(),
             base_url: HUGGINGFACE_BASE_URL.into(),
             key_required: true,
             auth_status: AuthStatus::Missing,

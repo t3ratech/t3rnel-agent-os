@@ -203,9 +203,12 @@ codegen-units = 1
 strip = true
 opt-level = 3
 
+# For the live daemon on a workstation. No cross-crate LTO: its last step reads the whole program
+# into about 6 GB, from the start on every change, and that shut the desktop down (ISSUE-835).
+# Without it a change rebuilds only the crates that changed. `release` keeps full LTO.
 [profile.release-fast]
 inherits = "release"
-lto = "thin"
-codegen-units = 8
+lto = false
+codegen-units = 16
 opt-level = 2
 strip = false

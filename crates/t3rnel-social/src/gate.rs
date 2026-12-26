@@ -15,17 +15,21 @@
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 
-use crate::error::{SocialError, SocialResult};
+use crate::error::{SocialError, SocialResult, VERIFICATION_FAILED};
 use crate::queue::Queue;
 use crate::types::{AttemptOutcome, DestinationRecord, DestinationState, PostClass};
 
 /// Share of a new post's 4-word phrases that may already appear in one earlier
-/// post before it counts as the same wording. Starting values; promotional
-/// copy is held tighter because repeated pitches are what get accounts flagged.
+/// post before it counts as the same wording. Promotional copy is held tighter
+/// because repeated pitches are what get accounts flagged: the pitch that was
+/// flagged as spam (20 Nov 2026) shared 51% and went out an hour apart.
 pub const PLAIN_OVERLAP_MAX: f64 = 0.5;
-pub const PROMO_OVERLAP_MAX: f64 = 0.25;
-/// How far back wording is compared.
+pub const PROMO_OVERLAP_MAX: f64 = 0.35;
+/// How far back wording is compared. An advert states the same few facts every
+/// time, so it is compared with the last days only: against 90 days of its own
+/// history every advert ends up refused.
 pub const DUPLICATE_WINDOW_DAYS: i64 = 90;
+pub const PROMO_WINDOW_DAYS: i64 = 3;
 
 /// What the sentinel said about one piece of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +80,19 @@ pub fn names_a_product(text: &str) -> bool {
 /// stopped before any provider call never left the machine, so it must not
 /// block its own corrected resubmission. A record that was published, accepted,
 /// unconfirmed, or failed *after* a provider call began counts.
+///
+/// A post that failed its platform's verification puzzle does not count: it
+/// was never public and was deleted, and counting it refused the next advert
+/// for the same product.
 pub fn may_have_reached_a_platform(record: &DestinationRecord) -> bool {
+    if record.state == DestinationState::Failed
+        && record
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(VERIFICATION_FAILED))
+    {
+        return false;
+    }
     if matches!(
         record.state,
         DestinationState::Published | DestinationState::Unconfirmed | DestinationState::InFlight
@@ -103,15 +119,19 @@ pub fn static_findings(
     history: &[DestinationRecord],
 ) -> Vec<String> {
     let mut out = social_guard::check_egress(text);
-    let limit = if class == PostClass::Promo {
-        PROMO_OVERLAP_MAX
+    let (limit, window) = if class == PostClass::Promo {
+        (PROMO_OVERLAP_MAX, PROMO_WINDOW_DAYS)
     } else {
-        PLAIN_OVERLAP_MAX
+        (PLAIN_OVERLAP_MAX, DUPLICATE_WINDOW_DAYS)
     };
+    let compared_since = Utc::now() - Duration::days(window);
     for earlier in history {
         if earlier.content_hash == content_hash {
             out.push(format!("identical to an earlier post ({})", earlier.id));
             break;
+        }
+        if earlier.created_at < compared_since {
+            continue;
         }
         if let Some(old) = text_of(earlier) {
             let shared = social_guard::overlap(text, old);
@@ -215,5 +235,54 @@ mod tests {
         assert!(may_have_reached_a_platform(&record(DestinationState::InFlight, vec![])));
         // Failed after a provider call began: the platform may still hold it.
         assert!(may_have_reached_a_platform(&record(DestinationState::Failed, vec![("zernio", AttemptOutcome::Failed)])));
+    }
+
+    #[test]
+    fn a_post_deleted_after_a_failed_puzzle_does_not_block_the_next_one() {
+        let mut failed = record(DestinationState::Failed, vec![("moltbook", AttemptOutcome::Failed)]);
+        assert!(may_have_reached_a_platform(&failed), "any other failure still counts");
+        failed.last_error = Some(SocialError::Verification("no reader".into()).to_string());
+        assert!(!may_have_reached_a_platform(&failed));
+    }
+
+    /// `n` distinct words; the first `shared` of them are the same every time.
+    fn wording(shared: usize, n: usize, tag: &str) -> String {
+        (0..n)
+            .map(|i| if i < shared { format!("same{i}") } else { format!("{tag}{i}") })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn published(text: &str, days_ago: i64) -> DestinationRecord {
+        let mut r = record(DestinationState::Published, vec![]);
+        r.content_json = Some(serde_json::json!({ "text": text }));
+        r.created_at = Utc::now() - Duration::days(days_ago);
+        r
+    }
+
+    #[test]
+    fn an_advert_is_compared_with_the_last_days_only() {
+        let (new, old) = (wording(60, 100, "new"), wording(60, 100, "old"));
+        let findings = |class, days| static_findings(&new, class, "h2", &[published(&old, days)]);
+        let recent = findings(PostClass::Promo, 1);
+        assert!(recent.len() == 1 && recent[0].contains("already posted"), "{recent:?}");
+        assert_eq!(findings(PostClass::Promo, 4), Vec::<String>::new());
+        // An ordinary post has no fixed facts to repeat: 90 days still apply.
+        assert_eq!(findings(PostClass::OrganicMaterial, 4).len(), 1);
+    }
+
+    #[test]
+    fn an_advert_may_share_a_third_of_its_phrases_but_not_half() {
+        let old = published(&wording(100, 100, "x"), 1);
+        let share = |n| static_findings(&wording(n, 100, "new"), PostClass::Promo, "h2", std::slice::from_ref(&old));
+        assert_eq!(share(33), Vec::<String>::new());
+        assert_eq!(share(51).len(), 1, "the share of the pitch flagged as spam");
+    }
+
+    #[test]
+    fn the_same_text_is_refused_however_old_it_is() {
+        let text = wording(100, 100, "x");
+        let found = static_findings(&text, PostClass::Promo, "h", &[published(&text, 60)]);
+        assert!(found.len() == 1 && found[0].contains("identical"), "{found:?}");
     }
 }

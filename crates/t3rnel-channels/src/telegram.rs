@@ -120,7 +120,15 @@ impl TelegramAdapter {
     /// Validate the bot token by calling `getMe`.
     pub async fn validate_token(&self) -> Result<String, Box<dyn std::error::Error>> {
         let url = format!("{}/bot{}/getMe", self.api_base_url, self.token.as_str());
-        let resp: serde_json::Value = self.client.get(&url).send().await?.json().await?;
+        let resp: serde_json::Value = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?
+            .json()
+            .await
+            .map_err(reqwest::Error::without_url)?;
 
         if resp["ok"].as_bool() != Some(true) {
             let desc = resp["description"].as_str().unwrap_or("unknown error");
@@ -160,9 +168,11 @@ impl TelegramAdapter {
             .timeout(STARTUP_API_TIMEOUT)
             .json(&serde_json::json!({ "commands": commands }))
             .send()
-            .await?
+            .await
+            .map_err(reqwest::Error::without_url)?
             .json()
-            .await?;
+            .await
+            .map_err(reqwest::Error::without_url)?;
 
         if resp["ok"].as_bool() != Some(true) {
             let desc = resp["description"].as_str().unwrap_or("unknown error");
@@ -217,7 +227,13 @@ impl TelegramAdapter {
                 body["message_thread_id"] = serde_json::json!(tid);
             }
 
-            let resp = self.client.post(&url).json(&body).send().await?;
+            let resp = self
+                .client
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)?;
             let status = resp.status();
             if !status.is_success() {
                 let body_text = resp.text().await.unwrap_or_default();
@@ -255,7 +271,13 @@ impl TelegramAdapter {
         if let Some(tid) = thread_id {
             body["message_thread_id"] = serde_json::json!(tid);
         }
-        let resp = self.client.post(&url).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -286,7 +308,13 @@ impl TelegramAdapter {
         if let Some(tid) = thread_id {
             body["message_thread_id"] = serde_json::json!(tid);
         }
-        let resp = self.client.post(&url).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -326,7 +354,13 @@ impl TelegramAdapter {
             form = form.text("message_thread_id", tid.to_string());
         }
 
-        let resp = self.client.post(&url).multipart(form).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -353,7 +387,13 @@ impl TelegramAdapter {
         if let Some(tid) = thread_id {
             body["message_thread_id"] = serde_json::json!(tid);
         }
-        let resp = self.client.post(&url).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -384,7 +424,13 @@ impl TelegramAdapter {
         if let Some(tid) = thread_id {
             body["message_thread_id"] = serde_json::json!(tid);
         }
-        let resp = self.client.post(&url).json(&body).send().await?;
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -414,7 +460,13 @@ impl TelegramAdapter {
         if let Some(tid) = thread_id {
             body["message_thread_id"] = serde_json::json!(tid);
         }
-        let _ = self.client.post(&url).json(&body).send().await?;
+        let _ = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
         Ok(())
     }
 
@@ -474,7 +526,7 @@ impl TelegramAdapter {
                     }
                 }
                 Err(e) => {
-                    debug!("Telegram setMessageReaction error: {e}");
+                    debug!("Telegram setMessageReaction error: {}", e.without_url());
                 }
                 _ => {}
             }
@@ -596,7 +648,10 @@ impl ChannelAdapter for TelegramAdapter {
                 .await
             {
                 Ok(_) => info!("Telegram: cleared webhook, polling mode active"),
-                Err(e) => tracing::warn!("Telegram: deleteWebhook failed (non-fatal): {e}"),
+                Err(e) => tracing::warn!(
+                    "Telegram: deleteWebhook failed (non-fatal): {}",
+                    e.without_url()
+                ),
             }
         }
 
@@ -658,7 +713,10 @@ impl ChannelAdapter for TelegramAdapter {
                 let resp = match result {
                     Ok(resp) => resp,
                     Err(e) => {
-                        warn!("Telegram getUpdates network error: {e}, retrying in {backoff:?}");
+                        warn!(
+                            "Telegram getUpdates network error: {}, retrying in {backoff:?}",
+                            e.without_url()
+                        );
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(MAX_BACKOFF);
                         continue;
@@ -698,7 +756,7 @@ impl ChannelAdapter for TelegramAdapter {
                 let body: serde_json::Value = match resp.json().await {
                     Ok(v) => v,
                     Err(e) => {
-                        warn!("Telegram getUpdates parse error: {e}");
+                        warn!("Telegram getUpdates parse error: {}", e.without_url());
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(MAX_BACKOFF);
                         continue;
@@ -816,30 +874,81 @@ impl ChannelAdapter for TelegramAdapter {
     }
 }
 
-/// Parse a Telegram update JSON into a `ChannelMessage`, or `None` if filtered/unparseable.
-/// Handles both `message` and `edited_message` update types.
-/// Resolve a Telegram file_id to a download URL via the Bot API.
-async fn telegram_get_file_url(
+/// Telegram serves bots files of up to 20 MB; anything longer is not a Bot API file.
+const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Fetch a Telegram file and return a `file://` link to the copy in the daemon's upload folder.
+///
+/// Telegram's own link holds the bot token, and links given to a message reach the model provider,
+/// the saved conversation and the logs (ISSUE-839), so that link never leaves this function.
+async fn telegram_fetch_file(
     token: &str,
     client: &reqwest::Client,
     file_id: &str,
     api_base_url: &str,
 ) -> Option<String> {
-    let url = format!("{api_base_url}/bot{token}/getFile");
-    let resp = client
-        .post(&url)
+    match fetch_file(token, client, file_id, api_base_url).await {
+        Ok(path) => Some(format!("file://{}", path.display())),
+        Err(e) => {
+            warn!("Telegram: could not fetch an attachment: {e}");
+            None
+        }
+    }
+}
+
+async fn fetch_file(
+    token: &str,
+    client: &reqwest::Client,
+    file_id: &str,
+    api_base_url: &str,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error + Send + Sync>> {
+    let body: serde_json::Value = client
+        .post(format!("{api_base_url}/bot{token}/getFile"))
         .json(&serde_json::json!({"file_id": file_id}))
         .send()
         .await
-        .ok()?;
-    let body: serde_json::Value = resp.json().await.ok()?;
-    if body["ok"].as_bool() != Some(true) {
-        return None;
+        .map_err(reqwest::Error::without_url)?
+        .json()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    let remote = body["result"]["file_path"].as_str().ok_or_else(|| {
+        format!(
+            "getFile gave no file: {}",
+            body["description"].as_str().unwrap_or("no description")
+        )
+    })?;
+
+    let mut resp = client
+        .get(format!("{api_base_url}/file/bot{token}/{remote}"))
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(reqwest::Error::without_url)?;
+    let mut data = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(reqwest::Error::without_url)? {
+        if data.len() + chunk.len() > MAX_FILE_BYTES {
+            return Err("the file is larger than 20 MB".into());
+        }
+        data.extend_from_slice(&chunk);
     }
-    let file_path = body["result"]["file_path"].as_str()?;
-    Some(format!("{api_base_url}/file/bot{token}/{file_path}"))
+
+    // The name is ours; only a plain extension is taken from what the sender chose.
+    let extension = std::path::Path::new(remote)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let dir = std::env::temp_dir().join("t3rnel_uploads");
+    tokio::fs::create_dir_all(&dir).await?;
+    let path = dir.join(format!("{}{extension}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&path, &data).await?;
+    Ok(path)
 }
 
+/// Parse a Telegram update JSON into a `ChannelMessage`, or `None` if filtered/unparseable.
+/// Handles both `message` and `edited_message` update types.
 async fn parse_telegram_update(
     update: &serde_json::Value,
     allowed_users: &[String],
@@ -950,7 +1059,7 @@ async fn parse_telegram_update(
             .and_then(|p| p["file_id"].as_str())
             .unwrap_or("");
         let caption = message["caption"].as_str().map(String::from);
-        match telegram_get_file_url(token, client, file_id, api_base_url).await {
+        match telegram_fetch_file(token, client, file_id, api_base_url).await {
             Some(url) => ChannelContent::Image { url, caption },
             None => ChannelContent::Text(format!(
                 "[Photo received{}]",
@@ -966,7 +1075,7 @@ async fn parse_telegram_update(
             .as_str()
             .unwrap_or("document")
             .to_string();
-        match telegram_get_file_url(token, client, file_id, api_base_url).await {
+        match telegram_fetch_file(token, client, file_id, api_base_url).await {
             Some(url) => ChannelContent::File {
                 url,
                 filename,
@@ -978,7 +1087,7 @@ async fn parse_telegram_update(
     } else if message.get("voice").is_some() {
         let file_id = message["voice"]["file_id"].as_str().unwrap_or("");
         let duration = message["voice"]["duration"].as_u64().unwrap_or(0) as u32;
-        match telegram_get_file_url(token, client, file_id, api_base_url).await {
+        match telegram_fetch_file(token, client, file_id, api_base_url).await {
             Some(url) => ChannelContent::Voice {
                 url,
                 duration_seconds: duration,
@@ -2839,5 +2948,162 @@ mod tests {
             .map(|s| s.contains(&(999_i64, "🤔".to_string())))
             .unwrap_or(true);
         assert!(!cached, "successful reaction must NOT populate the cache");
+    }
+
+    // -----------------------------------------------------------------------
+    // The bot token stays inside the adapter
+    // -----------------------------------------------------------------------
+
+    const SECRET: &str = "123456:SECRET-token";
+
+    #[tokio::test]
+    async fn a_failed_request_never_shows_the_token() {
+        // Nothing listens on port 1, so every call fails the way a dropped network does.
+        let adapter = TelegramAdapter::new(
+            SECRET.to_string(),
+            vec![],
+            Duration::from_millis(10),
+            Some("http://127.0.0.1:1".to_string()),
+        );
+        for (call, error) in [
+            (
+                "getMe",
+                adapter.validate_token().await.unwrap_err().to_string(),
+            ),
+            (
+                "setMyCommands",
+                adapter
+                    .register_bot_commands()
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+            ),
+            (
+                "sendMessage",
+                adapter
+                    .api_send_message(1, "hi", None)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+            ),
+        ] {
+            assert!(
+                error.contains("error sending request"),
+                "{call} failed for another reason: {error}"
+            );
+            assert!(
+                !error.contains("SECRET"),
+                "{call} put the bot token in its error: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_json_never_shows_the_token() {
+        let base = spawn_stub_server(StubServer::new(vec![(200, "<html>")])).await;
+        let adapter = TelegramAdapter::new(
+            SECRET.to_string(),
+            vec![],
+            Duration::from_millis(10),
+            Some(base),
+        );
+        let error = adapter.validate_token().await.unwrap_err().to_string();
+        assert!(
+            error.contains("decoding"),
+            "failed for another reason: {error}"
+        );
+        assert!(
+            !error.contains("SECRET"),
+            "the bot token is in the error: {error}"
+        );
+    }
+
+    async fn document_from(responses: Vec<(u16, &'static str)>) -> ChannelContent {
+        let base = spawn_stub_server(StubServer::new(responses)).await;
+        let update = serde_json::json!({
+            "update_id": 9001,
+            "message": {
+                "message_id": 1,
+                "from": { "id": 123, "first_name": "Alice" },
+                "chat": { "id": 123, "type": "private" },
+                "date": 1700000000,
+                "document": { "file_id": "abc", "file_name": "report.pdf" }
+            }
+        });
+        parse_telegram_update(
+            &update,
+            &[],
+            SECRET,
+            &test_client(),
+            &base,
+            None,
+            &HashMap::new(),
+        )
+        .await
+        .expect("the update was dropped")
+        .content
+    }
+
+    #[tokio::test]
+    async fn a_document_reaches_the_agent_as_a_local_file_without_the_token() {
+        let content = document_from(vec![
+            (
+                200,
+                r#"{"ok":true,"result":{"file_path":"documents/file_7.pdf"}}"#,
+            ),
+            (200, "the document body"),
+        ])
+        .await;
+        let ChannelContent::File { url, filename, .. } = content else {
+            panic!("not a file: {content:?}");
+        };
+        assert_eq!(filename, "report.pdf");
+        assert!(
+            !url.contains("SECRET"),
+            "the bot token is in the link: {url}"
+        );
+        let path = url
+            .strip_prefix("file://")
+            .expect("the link is not a local file");
+        assert!(path.ends_with(".pdf"), "the extension was lost: {path}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "the document body");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_name_cannot_choose_where_it_is_saved() {
+        let content = document_from(vec![
+            (
+                200,
+                r#"{"ok":true,"result":{"file_path":"documents/x.p/../../../../etc/evil"}}"#,
+            ),
+            (200, "x"),
+        ])
+        .await;
+        let ChannelContent::File { url, .. } = content else {
+            panic!("not a file: {content:?}");
+        };
+        let path = std::path::PathBuf::from(url.strip_prefix("file://").unwrap());
+        assert_eq!(
+            path.parent().unwrap(),
+            std::env::temp_dir().join("t3rnel_uploads")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_document_that_cannot_be_fetched_is_still_announced() {
+        let content = document_from(vec![
+            (
+                200,
+                r#"{"ok":true,"result":{"file_path":"documents/file_7.pdf"}}"#,
+            ),
+            (404, "gone"),
+        ])
+        .await;
+        assert!(
+            matches!(&content, ChannelContent::Text(t) if t == "[Document received: report.pdf]"),
+            "unexpected content: {content:?}"
+        );
     }
 }

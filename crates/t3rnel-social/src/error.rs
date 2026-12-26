@@ -5,6 +5,9 @@ use thiserror::Error;
 
 pub type SocialResult<T> = Result<T, SocialError>;
 
+/// How [`SocialError::Verification`] starts once it is stored as text.
+pub const VERIFICATION_FAILED: &str = "verification failed: ";
+
 #[derive(Debug, Error)]
 pub enum SocialError {
     #[error("authentication failed: {0}")]

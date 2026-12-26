@@ -742,7 +742,7 @@ fn default_api_key_env(provider: &str) -> String {
         "perplexity" => "PERPLEXITY_API_KEY".to_string(),
         "cohere" => "COHERE_API_KEY".to_string(),
         "ai21" => "AI21_API_KEY".to_string(),
-        "huggingface" => "HF_API_KEY".to_string(),
+        "huggingface" => "HUGGINGFACE_API_KEY".to_string(),
         "replicate" => "REPLICATE_API_TOKEN".to_string(),
         "github-copilot" => "GITHUB_TOKEN".to_string(),
         "ollama" => String::new(), // Ollama doesn't need an API key
@@ -4286,7 +4286,7 @@ mod tests {
         assert_eq!(default_api_key_env("perplexity"), "PERPLEXITY_API_KEY");
         assert_eq!(default_api_key_env("cohere"), "COHERE_API_KEY");
         assert_eq!(default_api_key_env("ai21"), "AI21_API_KEY");
-        assert_eq!(default_api_key_env("huggingface"), "HF_API_KEY");
+        assert_eq!(default_api_key_env("huggingface"), "HUGGINGFACE_API_KEY");
         assert_eq!(default_api_key_env("replicate"), "REPLICATE_API_TOKEN");
         assert_eq!(default_api_key_env("github-copilot"), "GITHUB_TOKEN");
         assert!(default_api_key_env("ollama").is_empty());
