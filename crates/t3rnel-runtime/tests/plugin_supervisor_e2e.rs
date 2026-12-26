@@ -40,6 +40,46 @@ requires:
   host_services: ["storage", "http"]
 "#;
 
+/// The full manifest format: the short one above cannot declare network hosts.
+const MANIFEST_WITH_NETWORK: &str = r#"
+manifest_version: "1.0"
+plugin:
+  id: "org.test.fixture"
+  type: "connector"
+  name: "Conformance Fixture"
+  version: "0.1.0"
+  min_t3rnel_version: "0.6.4"
+  targets: ["linux-x86_64"]
+  publisher: "t3rnel"
+  licence: "Apache-2.0"
+application:
+  id: "t3rnel.test-service"
+  detect:
+    service: "test-service"
+  supported_versions: ">=1"
+integration:
+  level: 2
+  transport: "host-services"
+  runtime: "process"
+capabilities:
+  - id: comms.thread.read
+permissions:
+  filesystem: { read: [], write: [] }
+  network: { default: deny, hosts: ["127.0.0.1:PORT"] }
+  secrets: { required: [] }
+  auth: []
+  data_classes: ["public"]
+security:
+  signed: true
+  audit: true
+  update_requires_reapproval_if: ["new_capability", "new_permission", "new_network_host"]
+tests:
+  conformance: "tests/conformance.yaml"
+requires:
+  storage: ">=1"
+  http: ">=1"
+"#;
+
 struct World {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -69,7 +109,7 @@ fn fast() -> SupervisorConfig {
 
 /// Build, sign and install the fixture, with `mode` written to its data folder.
 fn world(mode: &str, config: SupervisorConfig) -> World {
-    world_with(mode, config, MANIFEST, None)
+    world_with(mode, config, MANIFEST, None, &[])
 }
 
 fn world_with(
@@ -77,6 +117,7 @@ fn world_with(
     config: SupervisorConfig,
     manifest: &str,
     conversations: Option<Arc<dyn t3rnel_runtime::plugin_grpc::ConversationsPort>>,
+    private_hosts: &[String],
 ) -> World {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -107,7 +148,9 @@ fn world_with(
 
     // The daemon hands dispatch the vault key once the vault is unlocked.
     let dispatch = Arc::new(
-        PluginDispatch::new(&home, false).with_vault_key(zeroize::Zeroizing::new([9u8; 32])),
+        PluginDispatch::new(&home, false)
+            .with_private_hosts([(ID.to_string(), private_hosts.to_vec())].into())
+            .with_vault_key(zeroize::Zeroizing::new([9u8; 32])),
     );
     if let Some(port) = conversations {
         dispatch.attach_conversations(port);
@@ -343,7 +386,7 @@ async fn a_plugin_that_declared_conversations_can_send_and_the_send_is_audited()
         "host_services: [\"storage\", \"http\", \"conversations\"]",
     );
     assert_ne!(manifest, MANIFEST);
-    let w = world_with("ok", fast(), &manifest, Some(port.clone()));
+    let w = world_with("ok", fast(), &manifest, Some(port.clone()), &[]);
     w.supervisor.start(ID).await.unwrap();
     let data = w.data();
     wait_for("probe.json", 30, || data.join("probe.json").exists(), || "no probe".into()).await;
@@ -358,5 +401,32 @@ async fn a_plugin_that_declared_conversations_can_send_and_the_send_is_audited()
             "hello from the fixture".to_string()
         )]
     );
+    w.supervisor.stop(ID).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_a_plugin_asks_for_reaches_the_proxy() {
+    // Accepts the request and never answers, so only a time limit can end it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (asked, mut was_asked) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let held = listener.accept().await;
+        let _ = asked.send(()).await;
+        std::future::pending::<()>().await;
+        drop(held);
+    });
+    let manifest = MANIFEST_WITH_NETWORK.replace("PORT", &port.to_string());
+    let w = world_with("ok", fast(), &manifest, None, &[format!("127.0.0.1:{port}")]);
+    let data = w.data();
+    std::fs::write(data.join("http_url"), format!("http://127.0.0.1:{port}/")).unwrap();
+    std::fs::write(data.join("http_timeout_ms"), "500").unwrap();
+
+    w.supervisor.start(ID).await.unwrap();
+    // Without the plugin's 500 ms the proxy waits its own 30 seconds.
+    wait_for("probe.json", 15, || data.join("probe.json").exists(), || "the request was not ended in time".into()).await;
+    let p = read_probe(&data);
+    assert!(p["http"]["error"].is_string(), "a server that never answers gave an answer: {p}");
+    assert!(was_asked.try_recv().is_ok(), "the request never reached the server: {p}");
     w.supervisor.stop(ID).await.unwrap();
 }

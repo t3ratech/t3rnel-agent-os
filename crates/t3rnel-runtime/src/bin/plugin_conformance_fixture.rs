@@ -205,8 +205,9 @@ async fn main() {
     unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut rl) };
     put("core_limit", serde_json::json!(rl.rlim_cur));
 
-    // 5. The host proxy: a request to the URL in ./http_url.
+    // 5. The host proxy: a request to the URL in ./http_url, within ./http_timeout_ms when given.
     if let Some(url) = read_text("http_url") {
+        let timeout_ms = read_text("http_timeout_ms").map_or(0, |t| t.trim().parse().expect("a number"));
         let mut http = pb::http_client::HttpClient::new(channel.clone());
         let r = http
             .request(pb::HttpRequest {
@@ -214,6 +215,7 @@ async fn main() {
                 url,
                 method: "GET".into(),
                 return_body: true,
+                timeout_ms,
                 ..Default::default()
             })
             .await;
