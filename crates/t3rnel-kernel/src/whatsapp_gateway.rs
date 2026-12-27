@@ -15,9 +15,22 @@ const GATEWAY_PACKAGE_JSON: &str = include_str!("../../../packages/whatsapp-gate
 /// lib/ modules index.js imports — extracted alongside it or the gateway
 /// crashes on startup with ERR_MODULE_NOT_FOUND.
 const GATEWAY_LIB_FILES: &[(&str, &str)] = &[
-    ("routing.js", include_str!("../../../packages/whatsapp-gateway/lib/routing.js")),
-    ("replies.js", include_str!("../../../packages/whatsapp-gateway/lib/replies.js")),
-    ("console-guard.js", include_str!("../../../packages/whatsapp-gateway/lib/console-guard.js")),
+    (
+        "routing.js",
+        include_str!("../../../packages/whatsapp-gateway/lib/routing.js"),
+    ),
+    (
+        "replies.js",
+        include_str!("../../../packages/whatsapp-gateway/lib/replies.js"),
+    ),
+    (
+        "console-guard.js",
+        include_str!("../../../packages/whatsapp-gateway/lib/console-guard.js"),
+    ),
+    (
+        "relay.js",
+        include_str!("../../../packages/whatsapp-gateway/lib/relay.js"),
+    ),
 ];
 
 /// Default port for the WhatsApp Web gateway.
@@ -369,6 +382,22 @@ async fn spawn_gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_lib_module_index_js_imports_is_embedded() {
+        let imported: Vec<&str> = GATEWAY_INDEX_JS
+            .split("from './lib/")
+            .skip(1)
+            .filter_map(|rest| rest.split('\'').next())
+            .collect();
+        assert!(!imported.is_empty());
+        for name in imported {
+            assert!(
+                GATEWAY_LIB_FILES.iter().any(|(file, _)| *file == name),
+                "index.js imports lib/{name}, which is not embedded"
+            );
+        }
+    }
 
     #[test]
     fn test_embedded_files_not_empty() {

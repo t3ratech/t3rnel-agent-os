@@ -1313,8 +1313,9 @@ pub struct KernelConfig {
     /// Configure in config.toml as `[[fallback_providers]]`.
     #[serde(default = "default_fallback_providers")]
     pub fallback_providers: Vec<FallbackProviderConfig>,
-    /// When true, disables the entire fallback driver chain.
-    /// Only the primary model is used; any failure is fatal.
+    /// When true, no other model ever answers for an agent: category and global fallback
+    /// chains are off, and of the agent's own `fallback_models` only those naming the same
+    /// model (on another provider) are used.
     #[serde(default)]
     pub disable_fallback: bool,
     /// Browser automation configuration.
@@ -1455,7 +1456,6 @@ pub struct KernelConfig {
     #[serde(default)]
     pub plugin_private_hosts: std::collections::BTreeMap<String, Vec<String>>,
 }
-
 
 /// Heartbeat monitor settings exposed in `[heartbeat]` config section.
 #[derive(Debug, Clone, Serialize, Deserialize)]

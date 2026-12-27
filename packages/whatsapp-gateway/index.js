@@ -11,6 +11,7 @@ import pino from 'pino';
 import { daemonUrl, isLinkOnly, routeMessage, sitesmithCommand } from './lib/routing.js';
 import { classifyDecision, quotedMessageId, extractReaction, reactionDecision, localCommand, dmReplyJid } from './lib/replies.js';
 import { guardConsole } from './lib/console-guard.js';
+import { AgentRelay, isDecidable, quotedText, withQuote } from './lib/relay.js';
 
 // libsignal prints session objects (private keys included) through console; drop them before they reach the journal.
 guardConsole();
@@ -554,7 +555,7 @@ async function startConnection() {
       if (reaction) {
         const decision = reactionDecision(reaction.emoji);
         const rec = lookupOutbound(reaction.targetId);
-        if (decision && rec) {
+        if (decision && isDecidable(rec)) {
           console.log(`[gateway] reaction ${reaction.emoji} on ${reaction.targetId} -> ${decision} (${rec.kind}:${rec.ledger_id || rec.ref || '-'})`);
           await resolveDirected(rec, decision, `reaction ${reaction.emoji}`, replyJid);
         }
@@ -579,19 +580,19 @@ async function startConnection() {
       maybeEnqueueVideoJobs(text, senderJid);
 
       // Directed reply: the message quotes a tracked outbound message.
-      // Decision words resolve the pending item; anything else is forwarded
-      // to the agent/item that sent the original.
+      // Decision words resolve a pending item; anything else (and any reply to
+      // a plain notice) is forwarded to the agent/item that sent the original.
       const quotedId = quotedMessageId(msg);
       const quotedRec = quotedId ? lookupOutbound(quotedId) : null;
       if (quotedRec) {
-        const decision = classifyDecision(text);
+        const decision = isDecidable(quotedRec) ? classifyDecision(text) : null;
         if (decision) {
           console.log(`[gateway] quoted ${decision} on ${quotedId} -> ${quotedRec.kind}:${quotedRec.ledger_id || quotedRec.ref || '-'}`);
           await resolveDirected(quotedRec, decision, text, replyJid);
           continue;
         }
         console.log(`[gateway] directed reply to ${quotedRec.kind}:${quotedRec.ledger_id || quotedRec.ref || '-'} from ${pushName}`);
-        await forwardDirected(quotedRec, text, phone, pushName, replyJid);
+        await forwardDirected(quotedRec, text, phone, pushName, replyJid, quotedText(msg));
         continue;
       }
 
@@ -646,9 +647,17 @@ async function startConnection() {
       if (routed.addressed) {
         console.log(`[gateway] Addressed to system -> ${routed.agent}`);
       }
+      const message = withQuote(routed.text, quotedText(msg));
+      // An authorized sender's instruction is never dropped in silence; ambient
+      // chatter and strangers get an answer only when the agent gives one.
+      if (routed.addressed && isAuthorizedSender(senderJid)) {
+        await relay.deliver({ agent: routed.agent, message, metadata, replyJid, label: text.substring(0, 200) });
+        continue;
+      }
       try {
-        const response = await forwardToT3rnel(
-          routed.text, phone, pushName, metadata, routed.agent);
+        const { status, body } = await postToAgent({ agent: routed.agent, message, metadata });
+        const response = status < 300 ? body.response || body.message || body.text || '' : '';
+        if (status >= 300) console.error(`[gateway] ${routed.agent} answered HTTP ${status}`);
         if (response && sock) {
           // Reply in the same context: group → group, DM → DM. Register the
           // outbound id so a quoted reply routes back to this agent.
@@ -733,19 +742,26 @@ async function resolveDirected(rec, decision, note, replyJid) {
  * A quoted reply that isn't a decision word is a message *to* whatever sent
  * the original — forward it to that agent with the original as context.
  */
-async function forwardDirected(rec, text, phone, pushName, replyJid) {
+async function forwardDirected(rec, text, phone, pushName, replyJid, quoted) {
   const agent = rec.agent || ORCHESTRATOR_AGENT;
-  const context = `[Reply to your earlier WhatsApp message: "${String(rec.summary || '').slice(0, 200)}"]\n\n${text}`;
+  const message = withQuote(text, quoted || rec.summary);
   const metadata = { channel: 'whatsapp', sender: phone, sender_name: pushName, reply_to: rec.ref || rec.ledger_id || null };
-  try {
-    const response = await forwardToT3rnel(context, phone, pushName, metadata, agent);
-    if (response && sock) {
-      await sendAndRemember(replyJid, { text: response }, { kind: 'agent', agent, ref: rec.ledger_id || rec.ref });
-    }
-  } catch (err) {
-    console.error('[gateway] directed forward failed:', err.message);
-  }
+  await relay.deliver({ agent, message, metadata, replyJid, label: text.substring(0, 200), ref: rec.ledger_id || rec.ref });
 }
+
+const relay = new AgentRelay({
+  post: postToAgent,
+  file: path.join(__dirname, 'auth_store', 'relay-queue.json'),
+  log: (line) => console.log(`[gateway] ${line}`),
+  reply: async (jid, text, item) => {
+    if (!sock) throw new Error('WhatsApp not connected');
+    await sendAndRemember(jid, { text }, { kind: 'agent', agent: item.agent, summary: item.label, ref: item.ref });
+    console.log(`[gateway] answered ${item.agent} message to ${jid}`);
+  },
+});
+setInterval(() => {
+  if (connStatus === 'connected') relay.retryDue().catch((err) => console.error('[gateway] retry failed:', err.message));
+}, 30_000).unref();
 
 /** Format the live pending-items list for a `pending` command reply. */
 async function pendingListReply() {
@@ -762,18 +778,11 @@ async function pendingListReply() {
 }
 
 // ---------------------------------------------------------------------------
-// Forward incoming message to T3rnel API, return agent response
+// Forward incoming message to T3rnel API: resolves {status, body}
 // ---------------------------------------------------------------------------
-function forwardToT3rnel(text, phone, pushName, metadata, agent) {
+function postToAgent({ agent, message, metadata }) {
   return new Promise((resolve, reject) => {
-    const payload = JSON.stringify({
-      message: text,
-      metadata: metadata || {
-        channel: 'whatsapp',
-        sender: phone,
-        sender_name: pushName,
-      },
-    });
+    const payload = JSON.stringify({ message, metadata });
 
     const url = new URL(
       `${T3RNEL_URL}/api/agents/${encodeURIComponent(agent || DEFAULT_AGENT)}/message`);
@@ -794,12 +803,12 @@ function forwardToT3rnel(text, phone, pushName, metadata, agent) {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
         res.on('end', () => {
+          const status = res.statusCode;
           try {
-            const data = JSON.parse(body);
             // The /api/agents/{id}/message endpoint returns { response: "..." }
-            resolve(data.response || data.message || data.text || '');
+            resolve({ status, body: JSON.parse(body) });
           } catch {
-            resolve(body.trim() || '');
+            resolve({ status, body: status < 300 ? { response: body.trim() } : { error: body.trim() } });
           }
         });
       },

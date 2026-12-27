@@ -1040,6 +1040,30 @@ fn emit_boot_ok_span(config: &KernelConfig, agent_count: usize) {
     info!("T3rnel kernel boot probes passed");
 }
 
+/// `disable_fallback` locks the model, not the provider: of an agent's own fallbacks only those
+/// naming the model it is using stay, so another model never answers for it (ISSUE-872).
+fn identical_model_fallbacks(
+    fallbacks: &[t3rnel_types::agent::FallbackModel],
+    provider: &str,
+    model: &str,
+    default_model: &t3rnel_types::config::DefaultModelConfig,
+) -> Vec<t3rnel_types::agent::FallbackModel> {
+    let wanted = strip_provider_prefix(model, provider);
+    let or_default = |own: &str, default: &str| {
+        let unset = own.is_empty() || own == "default";
+        if unset { default } else { own }.to_string()
+    };
+    fallbacks
+        .iter()
+        .filter(|fb| {
+            let provider = or_default(&fb.provider, &default_model.provider);
+            let model = or_default(&fb.model, &default_model.model);
+            strip_provider_prefix(&model, &provider) == wanted
+        })
+        .cloned()
+        .collect()
+}
+
 impl T3rnelKernel {
     /// If the manifest still carries the generic placeholder system prompt,
     /// attempt to load a role-specific prompt from the `prompt_path` metadata.
@@ -1274,7 +1298,9 @@ impl T3rnelKernel {
 
         // Initialize credential resolver (vault → dotenv → env var)
         let credential_resolver = {
-            let vault_path = config.home_dir.join(t3rnel_extensions::vault::VAULT_FILE_NAME);
+            let vault_path = config
+                .home_dir
+                .join(t3rnel_extensions::vault::VAULT_FILE_NAME);
             let vault = if vault_path.exists() {
                 let mut v = t3rnel_extensions::vault::CredentialVault::new(vault_path.clone());
                 match v.unlock() {
@@ -3325,7 +3351,12 @@ impl T3rnelKernel {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(64);
         let mut manifest = entry.manifest.clone();
         if self.config.disable_fallback {
-            manifest.fallback_models.clear();
+            manifest.fallback_models = identical_model_fallbacks(
+                &manifest.fallback_models,
+                &manifest.model.provider,
+                &manifest.model.model,
+                &self.config.default_model,
+            );
         }
 
         // Lazy backfill: create state_dir and workspace for existing agents
@@ -3961,9 +3992,6 @@ impl T3rnelKernel {
 
         // Apply model routing if configured (disabled in Stable mode)
         let mut manifest = entry.manifest.clone();
-        if self.config.disable_fallback {
-            manifest.fallback_models.clear();
-        }
 
         // Lazy backfill: create state_dir and workspace for existing agents
         // spawned before this field existed. Private state always lives under
@@ -4205,6 +4233,15 @@ impl T3rnelKernel {
                     }
                 }
             }
+        }
+
+        if self.config.disable_fallback {
+            manifest.fallback_models = identical_model_fallbacks(
+                &manifest.fallback_models,
+                &manifest.model.provider,
+                &manifest.model.model,
+                &self.config.default_model,
+            );
         }
 
         let driver = self.resolve_driver(&manifest)?;
@@ -7183,9 +7220,19 @@ impl T3rnelKernel {
             String::new(),
         )];
 
-        if !self.config.disable_fallback {
-            // 2. Per-agent fallback models from the manifest.
-            for fb in &manifest.fallback_models {
+        // 2. Per-agent fallback models from the manifest.
+        let own_fallbacks = if self.config.disable_fallback {
+            identical_model_fallbacks(
+                &manifest.fallback_models,
+                agent_provider,
+                &manifest.model.model,
+                &self.config.default_model,
+            )
+        } else {
+            manifest.fallback_models.clone()
+        };
+        {
+            for fb in &own_fallbacks {
                 // Resolve "default" provider/model to the kernel's configured defaults,
                 // mirroring the overlay logic for the primary model.
                 let dm = &self.config.default_model;
@@ -7241,7 +7288,9 @@ impl T3rnelKernel {
                     }
                 }
             }
+        }
 
+        if !self.config.disable_fallback {
             // 2b. Category fallback chain from `category-templates.toml`.
             //     This is the authoritative chain for an agent: its category selects
             //     a capability-ordered list of models, tried before the global
@@ -11950,5 +11999,133 @@ system_prompt = "You are a test agent."
         let contents = std::fs::read_to_string(user_workspace.path().join("pre-existing.txt"))
             .expect("read pre-existing");
         assert_eq!(contents, "hello", "must not overwrite user files");
+    }
+
+    // -----------------------------------------------------------------------
+    // ISSUE-872: `disable_fallback` locks the model, not the provider.
+    // -----------------------------------------------------------------------
+
+    /// A local OpenAI-compatible provider that always gives one answer and
+    /// counts how often it was asked.
+    fn stand_in_provider(
+        status: u16,
+        reply: &str,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let body = if status == 200 {
+            serde_json::json!({
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": reply}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })
+            .to_string()
+        } else {
+            serde_json::json!({"error": {"message": reply}}).to_string()
+        };
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut buf) {
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request);
+                    let Some(head_end) = text.find("\r\n\r\n") else {
+                        if n == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let length = text[..head_end]
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if n == 0 || request.len() >= head_end + 4 + length {
+                        break;
+                    }
+                }
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, calls)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disable_fallback_keeps_the_same_model_on_another_provider_only() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use t3rnel_types::agent::FallbackModel;
+
+        let (limited, limited_calls) = stand_in_provider(429, "keys are paused");
+        let (other, other_calls) = stand_in_provider(200, "a different model answered");
+        let (same, same_calls) = stand_in_provider(200, "the same model answered");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home_dir = tmp.path().join("t3rnel-identical-model");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        let config = KernelConfig {
+            home_dir: home_dir.clone(),
+            data_dir: home_dir.join("data"),
+            disable_fallback: true,
+            ..KernelConfig::default()
+        };
+        let kernel = T3rnelKernel::boot_with_config(config).expect("kernel boots");
+        let _key = EnvVarGuard::set("T3RNEL_TEST_PROVIDER_KEY", "test");
+
+        let route = |provider: &str, model: &str, url: &str| FallbackModel {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            api_key_env: Some("T3RNEL_TEST_PROVIDER_KEY".to_string()),
+            base_url: Some(url.to_string()),
+            weight: None,
+            handles_errors: vec![],
+        };
+        let mut manifest = test_manifest("locked", "one model", vec![]);
+        manifest.model.provider = "alpha".to_string();
+        manifest.model.model = "locked-model".to_string();
+        manifest.model.base_url = Some(limited);
+        manifest.model.api_key_env = Some("T3RNEL_TEST_PROVIDER_KEY".to_string());
+        manifest.fallback_models = vec![
+            route("gamma", "another-model", &other),
+            route("beta", "beta/locked-model", &same),
+        ];
+
+        let driver = kernel.resolve_driver(&manifest).expect("driver");
+        let response = driver
+            .complete(t3rnel_runtime::llm_driver::CompletionRequest {
+                model: "locked-model".to_string(),
+                messages: vec![t3rnel_types::message::Message::user("hello")],
+                tools: vec![],
+                max_tokens: 16,
+                temperature: 0.0,
+                system: None,
+                thinking: None,
+                reasoning_effort: None,
+            })
+            .await
+            .expect("the identical model on another provider answers");
+
+        assert_eq!(response.text(), "the same model answered");
+        assert!(
+            limited_calls.load(SeqCst) >= 1,
+            "the primary is tried first"
+        );
+        assert_eq!(same_calls.load(SeqCst), 1);
+        assert_eq!(
+            other_calls.load(SeqCst),
+            0,
+            "a different model must never be asked"
+        );
+        kernel.shutdown();
     }
 }

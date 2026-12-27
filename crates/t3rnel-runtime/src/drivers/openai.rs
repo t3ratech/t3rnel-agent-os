@@ -397,6 +397,27 @@ fn sanitize_tool_name(name: &str) -> String {
         .collect()
 }
 
+/// The tool list as it goes on the wire, each name once: an alias such as `shell.exec`
+/// sanitizes to the name it aliases, and the first of the two is kept.
+fn wire_tools(tools: &[t3rnel_types::tool::ToolDefinition]) -> Vec<OaiTool> {
+    let mut sent = std::collections::HashSet::new();
+    tools
+        .iter()
+        .filter(|t| sent.insert(sanitize_tool_name(&t.name)))
+        .map(|t| OaiTool {
+            tool_type: "function".to_string(),
+            function: OaiToolDef {
+                name: sanitize_tool_name(&t.name),
+                description: t.description.clone(),
+                parameters: t3rnel_types::tool::normalize_schema_for_provider(
+                    &t.input_schema,
+                    "openai",
+                ),
+            },
+        })
+        .collect()
+}
+
 /// Map a sanitized tool name back to the original the runtime knows.
 ///
 /// The model echoes back the name it was given, so without this the tool call
@@ -718,21 +739,7 @@ impl LlmDriver for OpenAIDriver {
 
         strip_empty_assistant_messages(&mut oai_messages);
 
-        let oai_tools: Vec<OaiTool> = request
-            .tools
-            .iter()
-            .map(|t| OaiTool {
-                tool_type: "function".to_string(),
-                function: OaiToolDef {
-                    name: sanitize_tool_name(&t.name),
-                    description: t.description.clone(),
-                    parameters: t3rnel_types::tool::normalize_schema_for_provider(
-                        &t.input_schema,
-                        "openai",
-                    ),
-                },
-            })
-            .collect();
+        let oai_tools = wire_tools(&request.tools);
 
         let tool_choice = if oai_tools.is_empty() {
             None
@@ -1194,21 +1201,7 @@ impl LlmDriver for OpenAIDriver {
 
         strip_empty_assistant_messages(&mut oai_messages);
 
-        let oai_tools: Vec<OaiTool> = request
-            .tools
-            .iter()
-            .map(|t| OaiTool {
-                tool_type: "function".to_string(),
-                function: OaiToolDef {
-                    name: sanitize_tool_name(&t.name),
-                    description: t.description.clone(),
-                    parameters: t3rnel_types::tool::normalize_schema_for_provider(
-                        &t.input_schema,
-                        "openai",
-                    ),
-                },
-            })
-            .collect();
+        let oai_tools = wire_tools(&request.tools);
 
         let tool_choice = if oai_tools.is_empty() {
             None
@@ -2012,6 +2005,24 @@ mod tests {
             reasoning_content: None,
             reasoning: None,
         }
+    }
+
+    /// `shell_exec` and its alias `shell.exec` become one wire name, and strict
+    /// providers refuse a request that repeats a name (ISSUE-873).
+    #[test]
+    fn tools_that_share_a_wire_name_are_sent_once() {
+        let tool = |name: &str| t3rnel_types::tool::ToolDefinition {
+            name: name.into(),
+            description: format!("the {name} tool"),
+            input_schema: serde_json::json!({}),
+        };
+        let sent = wire_tools(&[tool("shell_exec"), tool("shell.exec"), tool("fs.read")]);
+        let names: Vec<&str> = sent.iter().map(|t| t.function.name.as_str()).collect();
+        assert_eq!(names, ["shell_exec", "fs_read"]);
+        assert_eq!(
+            sent[0].function.description, "the shell_exec tool",
+            "the first one stays"
+        );
     }
 
     /// NVIDIA NIM rejects tool names outside `[A-Za-z0-9_-]`, failing the whole
