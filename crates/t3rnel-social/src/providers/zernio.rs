@@ -265,6 +265,41 @@ impl ZernioProvider {
             }
             specific.insert("subreddit".into(), subreddit.into());
         }
+        // Video / Reel platform-specific fields (replaces standalone Postiz).
+        if matches!(platform, "instagram" | "facebook") {
+            if let Some(share) = content.settings.get("share_to_feed").and_then(Value::as_bool) {
+                specific.insert("shareToFeed".into(), Value::Bool(share));
+            }
+            if let Some(content_type) = content.settings.get("content_type").and_then(Value::as_str) {
+                specific.insert("contentType".into(), Value::String(content_type.to_string()));
+            }
+        }
+        if platform == "youtube" {
+            if let Some(synth) = content
+                .settings
+                .get("contains_synthetic_media")
+                .and_then(Value::as_bool)
+            {
+                specific.insert("containsSyntheticMedia".into(), Value::Bool(synth));
+            }
+            if let Some(privacy) = content.settings.get("visibility").and_then(Value::as_str) {
+                specific.insert("visibility".into(), Value::String(privacy.to_string()));
+            }
+        }
+        if platform == "tiktok" {
+            if let Some(aigc) = content
+                .settings
+                .get("is_aigc")
+                .or_else(|| content.settings.get("contains_synthetic_media"))
+                .and_then(Value::as_bool)
+            {
+                specific.insert("isAigc".into(), Value::Bool(aigc));
+            }
+        }
+        if let Some(thumb) = content.settings.get("thumbnail_url").and_then(Value::as_str) {
+            net_guard::guard_url(thumb)?;
+            specific.insert("thumbnailUrl".into(), Value::String(thumb.to_string()));
+        }
         if !specific.is_empty() {
             entry["platformSpecificData"] = Value::Object(specific);
         }
@@ -343,14 +378,25 @@ impl SocialProvider for ZernioProvider {
         if !media_items.is_empty() {
             body["mediaItems"] = Value::Array(media_items);
         }
-        // publishNow unless the caller asked for a draft/scheduled shape.
-        let publish_now = content
+        // Scheduled publishing (RFC-3339 timestamp) replaces Postiz scheduling.
+        if let Some(scheduled) = content
             .settings
-            .get("publish_now")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if publish_now {
-            body["publishNow"] = Value::Bool(true);
+            .get("scheduled_for")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            body["scheduledFor"] = Value::String(scheduled.to_string());
+            body["publishNow"] = Value::Bool(false);
+        } else {
+            // publishNow unless the caller asked for a draft/scheduled shape.
+            let publish_now = content
+                .settings
+                .get("publish_now")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if publish_now {
+                body["publishNow"] = Value::Bool(true);
+            }
         }
 
         let base = Self::base(credential);
@@ -586,5 +632,87 @@ impl SocialProvider for ZernioProvider {
             )));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn acct(platform: &str) -> SocialAccount {
+        SocialAccount {
+            id: format!("{platform}_test"),
+            platform: platform.into(),
+            provider: Some("zernio".into()),
+            label: Some("t3ratech".into()),
+            credential_ref: "zernio-key".into(),
+            credential_refs: HashMap::new(),
+            credential_fields: HashMap::new(),
+            policy: None,
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn platform_entry_includes_video_disclosure_and_reel_fields() {
+        let provider = ZernioProvider::new();
+
+        let ig = PostContent {
+            text: "reel".into(),
+            media: vec![],
+            settings: json!({
+                "share_to_feed": true,
+                "content_type": "reels",
+                "thumbnail_url": "https://93.184.216.34/cover.jpg"
+            }),
+        };
+        let entry = provider
+            .platform_entry(&acct("instagram"), "acc-1", &ig)
+            .expect("valid IG reel entry");
+        assert_eq!(entry["platformSpecificData"]["shareToFeed"], true);
+        assert_eq!(entry["platformSpecificData"]["contentType"], "reels");
+        assert_eq!(
+            entry["platformSpecificData"]["thumbnailUrl"],
+            "https://93.184.216.34/cover.jpg"
+        );
+
+        let yt = PostContent {
+            text: "short".into(),
+            media: vec![],
+            settings: json!({
+                "title": "Test Short",
+                "contains_synthetic_media": true,
+                "visibility": "public"
+            }),
+        };
+        let yt_entry = provider
+            .platform_entry(&acct("youtube"), "acc-2", &yt)
+            .expect("valid YT short entry");
+        assert_eq!(yt_entry["platformSpecificData"]["containsSyntheticMedia"], true);
+        assert_eq!(yt_entry["platformSpecificData"]["visibility"], "public");
+
+        let tt = PostContent {
+            text: "tiktok".into(),
+            media: vec![],
+            settings: json!({"contains_synthetic_media": true}),
+        };
+        let tt_entry = provider
+            .platform_entry(&acct("tiktok"), "acc-3", &tt)
+            .expect("valid TikTok entry");
+        assert_eq!(tt_entry["platformSpecificData"]["isAigc"], true);
+    }
+
+    #[test]
+    fn platform_entry_rejects_private_thumbnail_url() {
+        let provider = ZernioProvider::new();
+        let bad = PostContent {
+            text: "reel".into(),
+            media: vec![],
+            settings: json!({"thumbnail_url": "http://127.0.0.1/secret.jpg"}),
+        };
+        assert!(provider
+            .platform_entry(&acct("instagram"), "acc-1", &bad)
+            .is_err());
     }
 }
