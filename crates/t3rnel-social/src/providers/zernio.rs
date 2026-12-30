@@ -300,6 +300,25 @@ impl ZernioProvider {
             net_guard::guard_url(thumb)?;
             specific.insert("thumbnailUrl".into(), Value::String(thumb.to_string()));
         }
+        if platform == "linkedin" {
+            // One connection reaches every page its member administers, other companies'
+            // included, and Zernio falls back to a default. The account must say which.
+            let organization = account
+                .credential_fields
+                .get("organization_urn")
+                .map(String::as_str)
+                .filter(|urn| {
+                    urn.strip_prefix("urn:li:organization:")
+                        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .ok_or_else(|| {
+                    SocialError::InvalidConfig(format!(
+                        "account '{}' needs credential_fields.organization_urn = \"urn:li:organization:<id>\"",
+                        account.id
+                    ))
+                })?;
+            specific.insert("organizationUrn".into(), organization.into());
+        }
         if !specific.is_empty() {
             entry["platformSpecificData"] = Value::Object(specific);
         }
@@ -348,7 +367,7 @@ impl SocialProvider for ZernioProvider {
     }
 
     fn credential_fields(&self) -> &'static [&'static str] {
-        &["account_id", "base_url"]
+        &["account_id", "base_url", "organization_urn"]
     }
 
     async fn publish(
@@ -701,6 +720,24 @@ mod tests {
             .platform_entry(&acct("tiktok"), "acc-3", &tt)
             .expect("valid TikTok entry");
         assert_eq!(tt_entry["platformSpecificData"]["isAigc"], true);
+    }
+
+    #[test]
+    fn a_linkedin_post_names_its_organization_or_is_refused() {
+        let provider = ZernioProvider::new();
+        let content = PostContent { text: "hello".into(), media: vec![], settings: json!({}) };
+        let mut account = acct("linkedin");
+        for bad in [None, Some(""), Some("42"), Some("urn:li:organization:"), Some("urn:li:person:abc")] {
+            account.credential_fields.clear();
+            if let Some(urn) = bad {
+                account.credential_fields.insert("organization_urn".into(), urn.into());
+            }
+            let refused = provider.platform_entry(&account, "acc", &content);
+            assert!(matches!(refused, Err(SocialError::InvalidConfig(_))), "{bad:?} must be refused");
+        }
+        account.credential_fields.insert("organization_urn".into(), "urn:li:organization:42".into());
+        let entry = provider.platform_entry(&account, "acc", &content).expect("a named organization");
+        assert_eq!(entry["platformSpecificData"]["organizationUrn"], "urn:li:organization:42");
     }
 
     #[test]
