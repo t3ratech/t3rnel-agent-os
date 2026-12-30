@@ -305,6 +305,19 @@ impl Publisher {
         // `Accepted`, its pending chain owns the outcome.
         let mut last_error = String::new();
         for provider in candidates {
+            if !provider.accepts(&request.content) {
+                last_error = format!("{} cannot carry this media", provider.identifier());
+                self.queue
+                    .record_attempt(
+                        destination_id,
+                        provider.identifier(),
+                        AttemptOutcome::Refused,
+                        None,
+                        Some(last_error.clone()),
+                    )
+                    .await?;
+                continue;
+            }
             // Gate: budget ledger decides before any credential work.
             let refusal = {
                 let ledger = self.ledger.read().await;
@@ -449,6 +462,11 @@ impl Publisher {
                     // another provider or another post is tried against it.
                     self.note_failure(&request.account.id, &error, true).await;
                     last_error = error.to_string();
+                    let outcome = if matches!(error, SocialError::NotSent(_) | SocialError::InvalidMedia(_)) {
+                        AttemptOutcome::NotSent
+                    } else {
+                        AttemptOutcome::Failed
+                    };
                     // Credential and rate errors are provider-scoped; anything
                     // else may be content-shaped and fail identically
                     // everywhere — but trying the next provider costs one
@@ -461,7 +479,7 @@ impl Publisher {
                             .record_attempt(
                                 destination_id,
                                 provider.identifier(),
-                                AttemptOutcome::Failed,
+                                outcome,
                                 None,
                                 Some(last_error.clone()),
                             )
@@ -473,7 +491,7 @@ impl Publisher {
                         .record_attempt(
                             destination_id,
                             provider.identifier(),
-                            AttemptOutcome::Failed,
+                            outcome,
                             None,
                             Some(last_error.clone()),
                         )
@@ -505,6 +523,8 @@ impl Publisher {
                 r.provider = Some(provider_id.to_string());
                 r.platform_post_id = Some(result.platform_post_id.clone());
                 r.platform_url = Some(result.platform_url.clone());
+                // A skipped route's note is not an error of a published post.
+                r.last_error = None;
                 r.attempt_chain.push(Attempt {
                     provider: provider_id.to_string(),
                     started_at: chrono::Utc::now(),
@@ -816,6 +836,58 @@ mod tests {
         let rec = pub_.publish(request()).await.unwrap();
         assert_eq!(rec.state, DestinationState::Published);
         assert_eq!(rec.platform_post_id.as_deref(), Some("p1"));
+    }
+
+    struct TextOnly;
+
+    #[async_trait::async_trait]
+    impl SocialProvider for TextOnly {
+        fn identifier(&self) -> &'static str {
+            "textonly"
+        }
+        fn platforms(&self) -> &'static [&'static str] {
+            &["x"]
+        }
+        fn accepts(&self, content: &PostContent) -> bool {
+            content.media.is_empty()
+        }
+        async fn publish(&self, _: &SocialAccount, _: &Credential, _: PostContent) -> SocialResult<PublishOutcome> {
+            panic!("a provider that cannot carry the media must not be called")
+        }
+    }
+
+    #[tokio::test]
+    async fn media_a_provider_cannot_carry_goes_to_the_next_one() {
+        let (pub_, registry, ledger, calls) = harness();
+        registry.register(Arc::new(TextOnly));
+        registry.register(Arc::new(StubProvider {
+            id: "stub",
+            platforms: &["x"],
+            calls: calls.clone(),
+            behavior: StubBehavior::PublishOk,
+        }));
+        let mut account = account();
+        account.provider = Some("textonly".into());
+        account.credential_refs.insert("stub".into(), "K".into());
+        ledger.write().await.register_account(&account, Default::default());
+        let mut request = request();
+        request.account = account;
+        request.content.media = vec![MediaItem {
+            source: MediaSource::Path { path: "/tmp/v.mp4".into() },
+            mime: Some("video/mp4".into()),
+            alt_text: None,
+        }];
+        let routes = vec![crate::types::SocialRoute {
+            platform: "x".into(),
+            providers: vec!["textonly".into(), "stub".into()],
+        }];
+        let pub_ = Publisher { routes, ..pub_ };
+
+        let rec = pub_.publish(request).await.unwrap();
+        assert_eq!(rec.state, DestinationState::Published);
+        assert_eq!(rec.provider.as_deref(), Some("stub"));
+        assert_eq!(rec.last_error, None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

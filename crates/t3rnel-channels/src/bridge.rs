@@ -235,6 +235,24 @@ pub trait ChannelBridgeHandle: Send + Sync {
         None
     }
 
+    /// `Some` when `user_id` is an operator writing in a conversation the system
+    /// owns (a DM or a channel it manages): the message is an instruction there
+    /// without an @mention.
+    async fn operator_conversation(
+        &self,
+        _channel_type: &str,
+        _conversation_id: &str,
+        _user_id: &str,
+    ) -> Option<OperatorConversation> {
+        None
+    }
+
+    /// Where operator instructions are kept until answered, so a restart cannot
+    /// lose one.
+    fn instruction_inbox(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Get channel IDs that respond without requiring @mention (free response mode).
     ///
     /// Returns an empty vector if the channel type is not configured or has no free response channels.
@@ -508,8 +526,14 @@ impl BridgeManager {
         // 32 is generous — most setups have 1-5 concurrent users.
         let semaphore = Arc::new(tokio::sync::Semaphore::new(32));
 
+        // Instructions a restart cut off go first, ahead of new messages.
+        let cut_off = handle
+            .instruction_inbox()
+            .map(|dir| unanswered_instructions(&dir, channel_type_str(&adapter.channel_type())))
+            .unwrap_or_default();
+
         let task = tokio::spawn(async move {
-            let mut stream = std::pin::pin!(stream);
+            let mut stream = std::pin::pin!(futures::stream::iter(cut_off).chain(stream));
             loop {
                 tokio::select! {
                     msg = stream.next() => {
@@ -805,6 +829,87 @@ async fn try_reresolution(
     }
 }
 
+/// Where an operator's unmentioned message is an instruction.
+pub struct OperatorConversation {
+    /// The agent this channel belongs to; `None` leaves routing to the router.
+    pub agent: Option<String>,
+}
+
+const RESTART_NOTE: &str = "[Retry: an earlier attempt at this instruction was cut off. Check what \
+                            is already done before acting.]";
+
+/// Waits between attempts when the model was not available.
+const BUSY_RETRY_SECS: [u64; 4] = [30, 120, 300, 900];
+
+/// A failure that passes with time: the model was busy, not the instruction wrong.
+fn model_busy(result: &Result<String, String>) -> bool {
+    match result {
+        // The loop reports a provider cooldown as a reply, not an error.
+        Ok(reply) => reply.starts_with("Autonomy paused: provider"),
+        Err(e) => {
+            let e = e.to_ascii_lowercase();
+            [
+                "rate limit",
+                "rate-limit",
+                "429",
+                "overloaded",
+                "circuit",
+                "timed out",
+                "502",
+                "503",
+                "upstream",
+            ]
+            .iter()
+            .any(|mark| e.contains(mark))
+        }
+    }
+}
+
+fn inbox_file(dir: &std::path::Path, channel_type: &str, message_id: &str) -> std::path::PathBuf {
+    let id: String = message_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    dir.join(format!("{channel_type}-{id}.json"))
+}
+
+/// Keep an instruction on disk until it is answered.
+fn keep_instruction(path: &std::path::Path, message: &ChannelMessage) {
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_vec(message)?)
+    };
+    if let Err(e) = write() {
+        warn!("Could not keep instruction {}: {e}", path.display());
+    }
+}
+
+/// Instructions left unanswered by an earlier run, marked as retries.
+fn unanswered_instructions(dir: &std::path::Path, channel_type: &str) -> Vec<ChannelMessage> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let prefix = format!("{channel_type}-");
+    let mut left: Vec<ChannelMessage> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|bytes| serde_json::from_slice::<ChannelMessage>(&bytes).ok())
+        .map(|mut m| {
+            if let ChannelContent::Text(text) = &mut m.content {
+                if !text.starts_with(RESTART_NOTE) {
+                    *text = format!("{RESTART_NOTE}\n\n{text}");
+                }
+            }
+            m
+        })
+        .collect();
+    left.sort_by_key(|m| m.timestamp);
+    left
+}
+
 /// Dispatch a single incoming message — handles bot commands or routes to an agent.
 ///
 /// Applies per-channel policies (DM/group filtering, rate limiting, formatting, threading).
@@ -844,6 +949,14 @@ async fn dispatch_message(
     // not auto-detected thread context.
     let mut effective_thread_id: Option<String> = message.thread_id.clone();
 
+    let operator = handle
+        .operator_conversation(
+            ct_str,
+            &message.sender.platform_id,
+            sender_user_id(message),
+        )
+        .await;
+
     // --- DM/Group policy check ---
     if let Some(ref ov) = overrides {
         if message.is_group {
@@ -875,7 +988,7 @@ async fn dispatch_message(
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
                         let is_command = matches!(&message.content, ChannelContent::Command { .. });
-                        if !was_mentioned && !is_command {
+                        if !was_mentioned && !is_command && operator.is_none() {
                             debug!("Ignoring group message on {ct_str} (group_policy=mention_only, not mentioned)");
                             return;
                         }
@@ -1311,7 +1424,8 @@ async fn dispatch_message(
     let target_agent_name = message
         .metadata
         .get("target_agent_name")
-        .and_then(|v| v.as_str());
+        .and_then(|v| v.as_str())
+        .or_else(|| operator.as_ref().and_then(|o| o.agent.as_deref()));
     let routed_by_name = if let Some(name) = target_agent_name {
         match handle.find_agent_by_name(name).await {
             Ok(Some(id)) => Some(id),
@@ -1403,6 +1517,30 @@ async fn dispatch_message(
         return;
     }
 
+    // The same words pasted into two channels are one instruction.
+    if operator.is_some()
+        && rate_limiter
+            .check("instruction", &format!("{}:{text}", sender_user_id(message)), 1)
+            .is_err()
+    {
+        send_response(
+            adapter,
+            &message.sender,
+            "You sent this a moment ago; I am running it once.".to_string(),
+            thread_id,
+            output_format,
+        )
+        .await;
+        return;
+    }
+    let pending = operator
+        .as_ref()
+        .and_then(|_| handle.instruction_inbox())
+        .map(|dir| inbox_file(&dir, ct_str, &message.platform_message_id));
+    if let Some(path) = &pending {
+        keep_instruction(path, message);
+    }
+
     // Send typing indicator (best-effort)
     let _ = adapter.send_typing(&message.sender).await;
 
@@ -1443,7 +1581,28 @@ async fn dispatch_message(
     };
 
     // Send to agent and relay response
-    let result = handle.send_message(agent_id, &prefixed_text).await;
+    let mut result = handle.send_message(agent_id, &prefixed_text).await;
+    if operator.is_some() {
+        for (attempt, delay) in BUSY_RETRY_SECS.iter().enumerate() {
+            if !model_busy(&result) {
+                break;
+            }
+            if attempt == 0 {
+                send_response(
+                    adapter,
+                    &message.sender,
+                    "The model is busy. I kept your instruction and will retry it.".to_string(),
+                    thread_id,
+                    output_format,
+                )
+                .await;
+            }
+            tokio::time::sleep(Duration::from_secs(*delay)).await;
+            result = handle
+                .send_message(agent_id, &format!("{RESTART_NOTE}\n\n{prefixed_text}"))
+                .await;
+        }
+    }
 
     // Stop the typing refresh now that we have a response
     typing_task.abort();
@@ -1563,6 +1722,9 @@ async fn dispatch_message(
                 )
                 .await;
         }
+    }
+    if let Some(path) = &pending {
+        let _ = std::fs::remove_file(path);
     }
 }
 

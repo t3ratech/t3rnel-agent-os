@@ -31,13 +31,19 @@ export function isDecidable(rec) {
 }
 
 /**
- * Failures that pass with time: the model or the daemon was not available. An overload can strike
- * after the agent has already acted, which is why a retry tells it to check first.
+ * Failures that pass with time: the model or the daemon was not available, or the daemon
+ * restarted mid-turn. The agent may already have acted, which is why a retry tells it to check
+ * first. A timeout of ours is different: the daemon is still working on the turn.
  */
 function worthRetrying(status, detail) {
   return status === 429 || status === 502 || status === 503
-    || /rate.?limit|circuit|overloaded|upstream_error|ECONNREFUSED/i.test(detail);
+    || /rate.?limit|circuit|overloaded|upstream_error|timed out|ECONNREFUSED|ECONNRESET|socket hang up/i.test(detail);
 }
+
+// The daemon reports a provider cooldown as an answer, not an error.
+const COOLDOWN_REPLY = /^Autonomy paused: provider/;
+
+const isSame = (a, b) => a.firstAt === b.firstAt && a.replyJid === b.replyJid && a.message === b.message;
 
 export class AgentRelay {
   /**
@@ -74,7 +80,10 @@ export class AgentRelay {
       const detail = `${err.code || ''} ${err.message}`.trim();
       return worthRetrying(0, detail) ? { retry: detail } : { fail: err.message };
     }
-    if (status >= 200 && status < 300) return { done: body.response || body.message || body.text || '' };
+    if (status >= 200 && status < 300) {
+      const done = body.response || body.message || body.text || '';
+      return COOLDOWN_REPLY.test(done) ? { retry: done } : { done };
+    }
     const detail = String(body.error || body.message || `HTTP ${status}`).slice(0, 200);
     return worthRetrying(status, detail) ? { retry: detail } : { fail: detail };
   }
@@ -97,21 +106,35 @@ export class AgentRelay {
     await this.say(item, outcome.done || `${item.agent} took your message but sent back no text.`);
   }
 
+  /** Kept on disk from before the first attempt, so a restart on either side loses nothing. */
   async deliver(item) {
+    const entry = { ...item, firstAt: this.now(), tries: 1, inFlight: true };
+    this.save([...this.load(), entry]);
     const outcome = await this.attempt(item);
-    if (outcome.retry === undefined) return this.answer(item, outcome);
+    const rest = this.load().filter((q) => !isSame(q, entry));
+    if (outcome.retry === undefined) {
+      this.save(rest);
+      return this.answer(item, outcome);
+    }
     this.log(`message to ${item.agent} kept for retry: ${outcome.retry}`);
-    this.save([...this.load(), { ...item, firstAt: this.now(), tries: 1, nextAt: this.now() + RETRY_DELAYS_MS[0] }]);
+    this.save([...rest, { ...entry, inFlight: false, nextAt: this.now() + RETRY_DELAYS_MS[0] }]);
     await this.say(item, `⚠️ ${item.agent} could not act on your message yet: ${outcome.retry}\n`
       + 'I kept it and will retry for a day; no need to resend.');
+  }
+
+  /** At startup: whatever was being sent when the last run ended is due again. */
+  recover() {
+    const queue = this.load();
+    if (!queue.some((q) => q.inFlight)) return;
+    this.save(queue.map((q) => (q.inFlight ? { ...q, inFlight: false, nextAt: this.now() } : q)));
   }
 
   async retryDue() {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const due of this.load().filter((q) => q.nextAt <= this.now())) {
-        const same = (q) => q.firstAt === due.firstAt && q.replyJid === due.replyJid && q.message === due.message;
+      for (const due of this.load().filter((q) => !q.inFlight && q.nextAt <= this.now())) {
+        const same = (q) => isSame(q, due);
         const outcome = await this.attempt({ ...due, message: `${RETRY_NOTE}\n\n${due.message}` });
         const rest = this.load().filter((q) => !same(q));
         if (outcome.retry === undefined) {

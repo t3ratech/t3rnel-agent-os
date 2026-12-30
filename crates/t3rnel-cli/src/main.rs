@@ -225,6 +225,12 @@ enum Commands {
     /// Manage execution approvals (list, approve, reject) [*].
     #[command(subcommand)]
     Approvals(ApprovalsCommands),
+    /// Show the video scoreboard: videos, subscribers, views, likes, shares [*].
+    Videos {
+        /// Compare with the figures this many hours ago.
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+    },
     /// Manage scheduled jobs (list, create, delete, enable, disable) [*].
     #[command(subcommand)]
     Cron(CronCommands),
@@ -1220,6 +1226,7 @@ fn main() {
             ApprovalsCommands::Reject { id } => cmd_approvals_respond(&id, false),
         },
         Some(Commands::Plugin(sub)) => plugin_cmd::run(sub),
+        Some(Commands::Videos { hours }) => cmd_videos(hours),
         Some(Commands::Cron(sub)) => match sub {
             CronCommands::List { json } => cmd_cron_list(json),
             CronCommands::Create {
@@ -3616,6 +3623,16 @@ fn require_daemon(command: &str) -> String {
         ui::hint("Or try `t3rnel chat` which works without a daemon");
         std::process::exit(1);
     })
+}
+
+fn cmd_videos(hours: u32) {
+    let base = require_daemon("videos");
+    let url = format!("{base}/api/social/videos?hours={hours}");
+    let body = daemon_json(daemon_client().get(url).send());
+    match body["text"].as_str() {
+        Some(text) if !text.is_empty() => println!("{text}"),
+        _ => println!("{}", body["error"].as_str().unwrap_or("no video accounts are configured")),
+    }
 }
 
 fn boot_kernel(config: Option<PathBuf>) -> T3rnelKernel {

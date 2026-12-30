@@ -102,7 +102,9 @@ pub fn may_have_reached_a_platform(record: &DestinationRecord) -> bool {
     record.attempt_chain.iter().any(|a| {
         a.provider != "sentinel"
             && a.provider != "none"
-            && !matches!(a.outcome, AttemptOutcome::Refused)
+            // "all" only sums up the attempts before it, which speak for themselves.
+            && a.provider != "all"
+            && !matches!(a.outcome, AttemptOutcome::Refused | AttemptOutcome::NotSent)
     })
 }
 
@@ -226,6 +228,20 @@ mod tests {
         assert!(!may_have_reached_a_platform(&record(DestinationState::Queued, vec![("buffer", AttemptOutcome::Refused)])));
         assert!(!may_have_reached_a_platform(&record(DestinationState::Failed, vec![("none", AttemptOutcome::Failed)])));
         assert!(!may_have_reached_a_platform(&record(DestinationState::Failed, vec![])));
+    }
+
+    #[test]
+    fn a_post_that_was_never_submitted_does_not_block_a_retry() {
+        let failed_upload = record(
+            DestinationState::Failed,
+            vec![("meta", AttemptOutcome::Refused), ("zernio", AttemptOutcome::NotSent)],
+        );
+        assert!(!may_have_reached_a_platform(&failed_upload));
+        let every_route_refused = record(
+            DestinationState::Failed,
+            vec![("meta", AttemptOutcome::Refused), ("all", AttemptOutcome::Failed)],
+        );
+        assert!(!may_have_reached_a_platform(&every_route_refused));
     }
 
     #[test]

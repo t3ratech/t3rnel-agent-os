@@ -78,6 +78,8 @@ pub enum AttemptOutcome {
     Unconfirmed,
     /// Refused before any platform call (gate, budget, rate limit).
     Refused,
+    /// Failed before the post was submitted: nothing reached the platform.
+    NotSent,
 }
 
 /// What a read request asks for. Closed vocabulary — providers implement

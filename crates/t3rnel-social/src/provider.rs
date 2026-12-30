@@ -222,6 +222,12 @@ pub trait SocialProvider: Send + Sync {
         )))
     }
 
+    /// Whether this provider can carry this post's media. A provider that
+    /// cannot is passed over, so the next one on the account's route takes it.
+    fn accepts(&self, _content: &PostContent) -> bool {
+        true
+    }
+
     /// Validate media before upload; reject rather than silently drop.
     async fn validate_media(&self, _media: &MediaItem) -> SocialResult<()> {
         Ok(())

@@ -125,3 +125,31 @@ test('after a day of failures the sender is told it was dropped', async () => {
   await relay().retryDue();
   assert.equal(posted.length, 2);
 });
+
+test('a message still being worked on survives a gateway restart', async () => {
+  const { relay, told, posted } = setup([ok]);
+  const stuck = relay();
+  stuck.post = () => new Promise(() => {});
+  stuck.deliver(item);
+  await relay().retryDue();
+  assert.equal(posted.length, 0, 'not sent twice while the first send is running');
+
+  const restarted = relay();
+  restarted.recover();
+  await restarted.retryDue();
+  assert.equal(told.at(-1)[1], 'Closed and saved.');
+  assert.match(posted[0].message, /retry/i);
+});
+
+test('a daemon restart mid-turn and a provider cooldown are retried', async () => {
+  const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+  const paused = { status: 200, body: { response: "Autonomy paused: provider 'x' is rate-limited. Retry in 60 seconds." } };
+  const { relay, told, pass } = setup([reset, paused, ok]);
+  await relay().deliver(item);
+  pass(61_000);
+  await relay().retryDue();
+  pass(121_000);
+  await relay().retryDue();
+  assert.equal(told.at(-1)[1], 'Closed and saved.');
+  assert.equal(told.length, 2);
+});

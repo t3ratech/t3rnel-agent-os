@@ -671,7 +671,11 @@ fn render_for(platform: &str, env: &Envelope) -> String {
     };
     let mut links = String::new();
     for l in &env.links {
-        links.push_str(&format!("\n<{}|{}>", l.url, l.label));
+        // Only Slack reads `<url|label>`; anywhere else it shows as typed.
+        links.push_str(&match platform {
+            "slack" => format!("\n<{}|{}>", l.url, l.label),
+            _ => format!("\n{}: {}", l.label, l.url),
+        });
     }
     format!("{title}{body}{links}")
 }
@@ -756,6 +760,20 @@ mod tests {
     use super::*;
     use crate::envelope::{Severity, Source};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn only_slack_gets_link_markup() {
+        let mut env = Envelope::new(Source::Core, "job.done".to_string());
+        env.body = "Done".into();
+        env.links.push(crate::envelope::Link {
+            label: "Open report".into(),
+            url: "https://example.test/r/1".into(),
+        });
+        assert_eq!(render_for("slack", &env), "Done\n<https://example.test/r/1|Open report>");
+        for platform in ["whatsapp", "telegram"] {
+            assert_eq!(render_for(platform, &env), "Done\nOpen report: https://example.test/r/1");
+        }
+    }
 
     #[test]
     fn a_webhook_gets_a_json_envelope_with_the_body_parsed_when_it_can_be() {

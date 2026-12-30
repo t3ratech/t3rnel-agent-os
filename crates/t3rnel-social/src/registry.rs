@@ -79,7 +79,9 @@ impl Registry {
         // that provider, so falling through to a platform default would send
         // the credential (a Zernio key) to another provider (Buffer) and fail
         // with a misleading 401. Other providers only if the operator lists
-        // them in an explicit route. Unpinned accounts use the platform default.
+        // them in an explicit route and the account holds a key of its own for
+        // them (`credential_refs`), so one provider's secret is never sent to
+        // another. Unpinned accounts use the platform default.
         if account.provider.is_none() {
             if let Some(platform_defaults) = defaults.get(&account.platform) {
                 for id in platform_defaults {
@@ -92,6 +94,10 @@ impl Registry {
 
         ordered_ids
             .iter()
+            .filter(|id| match &account.provider {
+                Some(pinned) => *id == pinned || account.credential_refs.contains_key(*id),
+                None => true,
+            })
             .filter_map(|id| providers.get(id).cloned())
             .filter(|p| p.platforms().contains(&account.platform.as_str()))
             .collect()
@@ -202,6 +208,10 @@ mod tests {
         let mut a = account("facebook");
         a.provider = Some("zernio".into());
         let routes = vec![SocialRoute { platform: "facebook".into(), providers: vec!["direct".into()] }];
+        let ids: Vec<_> = reg.candidates(&a, &routes).iter().map(|p| p.identifier()).collect();
+        assert_eq!(ids, vec!["zernio"], "no key for `direct`, so the Zernio key must not go to it");
+
+        a.credential_refs.insert("direct".into(), "DIRECT_KEY".into());
         let ids: Vec<_> = reg.candidates(&a, &routes).iter().map(|p| p.identifier()).collect();
         assert_eq!(ids, vec!["zernio", "direct"]);
     }

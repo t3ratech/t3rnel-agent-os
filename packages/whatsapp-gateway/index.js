@@ -651,7 +651,9 @@ async function startConnection() {
       // An authorized sender's instruction is never dropped in silence; ambient
       // chatter and strangers get an answer only when the agent gives one.
       if (routed.addressed && isAuthorizedSender(senderJid)) {
-        await relay.deliver({ agent: routed.agent, message, metadata, replyJid, label: text.substring(0, 200) });
+        // Not awaited: a long instruction must not hold back the messages behind it.
+        relay.deliver({ agent: routed.agent, message, metadata, replyJid, label: text.substring(0, 200) })
+          .catch((err) => console.error('[gateway] delivery failed:', err.message));
         continue;
       }
       try {
@@ -746,7 +748,8 @@ async function forwardDirected(rec, text, phone, pushName, replyJid, quoted) {
   const agent = rec.agent || ORCHESTRATOR_AGENT;
   const message = withQuote(text, quoted || rec.summary);
   const metadata = { channel: 'whatsapp', sender: phone, sender_name: pushName, reply_to: rec.ref || rec.ledger_id || null };
-  await relay.deliver({ agent, message, metadata, replyJid, label: text.substring(0, 200), ref: rec.ledger_id || rec.ref });
+  relay.deliver({ agent, message, metadata, replyJid, label: text.substring(0, 200), ref: rec.ledger_id || rec.ref })
+    .catch((err) => console.error('[gateway] delivery failed:', err.message));
 }
 
 const relay = new AgentRelay({
@@ -759,6 +762,7 @@ const relay = new AgentRelay({
     console.log(`[gateway] answered ${item.agent} message to ${jid}`);
   },
 });
+relay.recover();
 setInterval(() => {
   if (connStatus === 'connected') relay.retryDue().catch((err) => console.error('[gateway] retry failed:', err.message));
 }, 30_000).unref();
@@ -797,7 +801,7 @@ function postToAgent({ agent, message, metadata }) {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload),
         },
-        timeout: 300_000, // agent loops routinely take 80-150s; 120s dropped real replies
+        timeout: 3_600_000, // an instruction may take a long run of tools; give up only after an hour
       },
       (res) => {
         let body = '';

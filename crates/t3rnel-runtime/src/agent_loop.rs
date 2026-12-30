@@ -529,6 +529,90 @@ fn has_pending_user_turn(messages: &[Message], user_message: &str) -> bool {
             || user_message.starts_with(last_text))
 }
 
+/// What the model is told about a call a middleware removed before execution.
+const NOT_RUN_NOTE: &str = "[Not run: this call was held back before execution. If the notes above \
+     do not forbid it and you still need it, call it again now.]";
+
+/// Give every `ToolUse` in the reply a result. A call goes unexecuted when an
+/// identical one ran already ([`deduplicate_tool_calls`]) or a middleware took
+/// it out of `tool_calls`, but the reply kept in history still names it, and
+/// providers reject the whole request over one unanswered call.
+fn answer_every_tool_call(
+    response: &crate::llm_driver::CompletionResponse,
+    results: &mut Vec<ContentBlock>,
+) {
+    let asked: Vec<(&str, &str, &serde_json::Value)> = response
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } => Some((id.as_str(), name.as_str(), input)),
+            _ => None,
+        })
+        .chain(
+            response
+                .tool_calls
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str(), &c.input)),
+        )
+        .collect();
+    for &(id, name, input) in &asked {
+        let answered = |id: &str| {
+            results.iter().position(
+                |b| matches!(b, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == id),
+            )
+        };
+        if answered(id).is_some() {
+            continue;
+        }
+        let hash = LoopGuard::compute_hash(name, input);
+        let twin = asked
+            .iter()
+            .filter(|(_, n, i)| LoopGuard::compute_hash(n, i) == hash)
+            .find_map(|(other, _, _)| answered(other));
+        let mut copy = match twin {
+            Some(i) => results[i].clone(),
+            None => ContentBlock::ToolResult {
+                tool_use_id: String::new(),
+                tool_name: name.to_string(),
+                content: NOT_RUN_NOTE.to_string(),
+                is_error: false,
+            },
+        };
+        if let ContentBlock::ToolResult { tool_use_id, .. } = &mut copy {
+            *tool_use_id = id.to_string();
+        }
+        // Results stay ahead of any guidance text in the same message.
+        let at = results
+            .iter()
+            .take_while(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            .count();
+        results.insert(at, copy);
+    }
+}
+
+/// Marks a turn that was cut off (daemon restart, cancelled caller) so its
+/// instruction is not merged into the next one and answered in its place.
+const INTERRUPTED_TURN_NOTE: &str =
+    "[The message above was not answered: that turn was interrupted.]";
+
+/// Append the incoming user turn unless it is already pending.
+fn push_user_turn(messages: &mut Vec<Message>, user_message: &str, turn: Message) {
+    if has_pending_user_turn(messages, user_message) {
+        return;
+    }
+    let unfinished = messages.last().is_some_and(|last| {
+        last.role == Role::User
+            || matches!(&last.content, MessageContent::Blocks(blocks)
+                if blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })))
+    });
+    if unfinished {
+        messages.push(Message::assistant(INTERRUPTED_TURN_NOTE));
+    }
+    messages.push(turn);
+}
+
 /// Run the agent execution loop for a single user message.
 ///
 /// This is the core of T3rnel: it loads session context, recalls memories,
@@ -609,11 +693,11 @@ pub async fn run_agent_loop(
     // Add the user message to session history.
     // When content blocks are provided (e.g. text + image from a channel),
     // combine them with the user text so the LLM sees the full multimodal turn.
-    if !has_pending_user_turn(&session.messages, &user_message_for_memory) {
-        session
-            .messages
-            .push(build_user_turn_message(user_message, user_content_blocks));
-    }
+    push_user_turn(
+        &mut session.messages,
+        &user_message_for_memory,
+        build_user_turn_message(user_message, user_content_blocks),
+    );
 
     // Build the messages for the LLM, filtering system messages
     // System prompt goes into the separate `system` field.
@@ -1309,6 +1393,7 @@ pub async fn run_agent_loop(
                     .await;
                 }
 
+                answer_every_tool_call(&response, &mut tool_result_blocks);
                 append_tool_error_guidance(&mut tool_result_blocks);
 
                 // Detect approval denials and inject guidance to prevent infinite retry loops
@@ -2043,11 +2128,11 @@ pub async fn run_agent_loop_streaming(
     // Add the user message to session history.
     // When content blocks are provided (e.g. text + image from a channel),
     // combine them with the user text so the LLM sees the full multimodal turn.
-    if !has_pending_user_turn(&session.messages, &user_message_for_memory) {
-        session
-            .messages
-            .push(build_user_turn_message(user_message, user_content_blocks));
-    }
+    push_user_turn(
+        &mut session.messages,
+        &user_message_for_memory,
+        build_user_turn_message(user_message, user_content_blocks),
+    );
 
     let llm_messages: Vec<Message> = session
         .messages
@@ -2735,6 +2820,7 @@ pub async fn run_agent_loop_streaming(
                     .await;
                 }
 
+                answer_every_tool_call(&response, &mut tool_result_blocks);
                 append_tool_error_guidance(&mut tool_result_blocks);
 
                 // Detect approval denials and inject guidance to prevent infinite retry loops
@@ -3752,6 +3838,87 @@ mod tests {
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicU32, Ordering};
     use t3rnel_types::tool::ToolCall;
+
+    /// First reply asks for a shell command, which the deferred-tool filter
+    /// holds back on iteration 0; the second request is kept for inspection.
+    struct ShellFirstDriver {
+        calls: AtomicU32,
+        second_request: std::sync::Mutex<Vec<Message>>,
+    }
+
+    #[async_trait]
+    impl LlmDriver for ShellFirstDriver {
+        async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+            if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                let call = ToolCall {
+                    id: "held".to_string(),
+                    name: "shell_exec".to_string(),
+                    input: serde_json::json!({ "command": "t3c issue list" }),
+                };
+                return Ok(CompletionResponse {
+                    content: vec![ContentBlock::ToolUse {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        input: call.input.clone(),
+                        provider_metadata: None,
+                    }],
+                    stop_reason: StopReason::ToolUse,
+                    tool_calls: vec![call],
+                    usage: TokenUsage::default(),
+                });
+            }
+            *self.second_request.lock().unwrap() = request.messages.clone();
+            Ok(CompletionResponse {
+                content: vec![ContentBlock::Text { text: "done".to_string(), provider_metadata: None }],
+                stop_reason: StopReason::EndTurn,
+                tool_calls: vec![],
+                usage: TokenUsage::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_back_tool_call_still_gets_a_result() {
+        let memory = t3rnel_memory::MemorySubstrate::open_in_memory(0.01).unwrap();
+        let mut session = t3rnel_memory::session::Session {
+            id: t3rnel_types::agent::SessionId::new(),
+            agent_id: t3rnel_types::agent::AgentId::new(),
+            messages: Vec::new(),
+            context_window_tokens: 0,
+            label: None,
+        };
+        let driver = Arc::new(ShellFirstDriver {
+            calls: AtomicU32::new(0),
+            second_request: std::sync::Mutex::new(Vec::new()),
+        });
+        let tools = vec![ToolDefinition {
+            name: "shell_exec".into(),
+            description: "Run a command".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        }];
+
+        run_agent_loop(
+            &test_manifest(), "list the tickets", &mut session, &memory,
+            driver.clone() as Arc<dyn LlmDriver>, &tools,
+            None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        )
+        .await
+        .expect("the turn should finish");
+
+        let sent = driver.second_request.lock().unwrap();
+        let answer = sent.iter().find_map(|m| match &m.content {
+            MessageContent::Blocks(blocks) => blocks.iter().find_map(|b| match b {
+                ContentBlock::ToolResult { tool_use_id, content, is_error, .. } if tool_use_id == "held" => {
+                    Some((content.clone(), *is_error))
+                }
+                _ => None,
+            }),
+            _ => None,
+        });
+        let (content, is_error) = answer.expect("the held-back call has no result");
+        assert!(content.starts_with("[Not run"), "got {content:?}");
+        assert!(!is_error, "a held-back call is not a tool failure");
+    }
 
     #[test]
     fn test_max_iterations_constant() {
@@ -6109,5 +6276,79 @@ mod tests {
         assert!(!is_silent_token("Hello, how can I help?"));
         assert!(!is_silent_token("SILENT"));
         assert!(!is_silent_token(""));
+    }
+}
+
+#[cfg(test)]
+mod owner_turn_tests {
+    use super::*;
+    use crate::llm_driver::CompletionResponse;
+    use t3rnel_types::tool::ToolCall;
+
+    fn call(id: &str, command: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            name: "shell_exec".to_string(),
+            input: serde_json::json!({ "command": command }),
+        }
+    }
+
+    fn result(id: &str, content: &str) -> ContentBlock {
+        ContentBlock::ToolResult {
+            tool_use_id: id.to_string(),
+            tool_name: "shell_exec".to_string(),
+            content: content.to_string(),
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn every_identical_tool_call_gets_a_result() {
+        let response = CompletionResponse {
+            content: vec![],
+            stop_reason: StopReason::ToolUse,
+            tool_calls: vec![call("a", "ls"), call("b", "ls"), call("c", "pwd")],
+            usage: TokenUsage::default(),
+        };
+        assert_eq!(deduplicate_tool_calls(&response).len(), 2);
+        let mut results = vec![
+            result("a", "files"),
+            result("c", "/tmp"),
+            ContentBlock::Text {
+                text: "guidance".to_string(),
+                provider_metadata: None,
+            },
+        ];
+        answer_every_tool_call(&response, &mut results);
+        let ids: Vec<(&str, &str)> = results
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => Some((tool_use_id.as_str(), content.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [("a", "files"), ("c", "/tmp"), ("b", "files")]);
+        assert!(matches!(results.last(), Some(ContentBlock::Text { .. })));
+    }
+
+    #[test]
+    fn an_unanswered_instruction_is_closed_before_the_next_one() {
+        let mut messages = vec![Message::user("close the ticket")];
+        push_user_turn(&mut messages, "add the link", Message::user("add the link"));
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1].role, Role::Assistant);
+        assert_eq!(messages[1].content.text_content(), INTERRUPTED_TURN_NOTE);
+    }
+
+    #[test]
+    fn an_answered_history_and_a_pending_turn_are_left_alone() {
+        let mut messages = vec![Message::user("hi"), Message::assistant("hello")];
+        push_user_turn(&mut messages, "add the link", Message::user("add the link"));
+        push_user_turn(&mut messages, "add the link", Message::user("add the link"));
+        assert_eq!(messages.len(), 3);
     }
 }

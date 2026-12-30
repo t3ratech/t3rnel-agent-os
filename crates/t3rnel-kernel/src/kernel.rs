@@ -3350,14 +3350,7 @@ impl T3rnelKernel {
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamEvent>(64);
         let mut manifest = entry.manifest.clone();
-        if self.config.disable_fallback {
-            manifest.fallback_models = identical_model_fallbacks(
-                &manifest.fallback_models,
-                &manifest.model.provider,
-                &manifest.model.model,
-                &self.config.default_model,
-            );
-        }
+        manifest.fallback_models = self.agent_fallbacks(&manifest);
 
         // Lazy backfill: create state_dir and workspace for existing agents
         // spawned before this field existed. Private state always lives under
@@ -4235,14 +4228,7 @@ impl T3rnelKernel {
             }
         }
 
-        if self.config.disable_fallback {
-            manifest.fallback_models = identical_model_fallbacks(
-                &manifest.fallback_models,
-                &manifest.model.provider,
-                &manifest.model.model,
-                &self.config.default_model,
-            );
-        }
+        manifest.fallback_models = self.agent_fallbacks(&manifest);
 
         let driver = self.resolve_driver(&manifest)?;
 
@@ -7063,6 +7049,39 @@ impl T3rnelKernel {
         set
     }
 
+    /// The fallback routes of one agent. While the model is locked (`disable_fallback`) these are
+    /// its own entries naming the same model, plus the default provider when that serves the same
+    /// model, so a rate limit still has somewhere to go (ISSUE-910). Addresses are filled in from
+    /// `[provider_urls]`, because the agent loop builds drivers without the config (ISSUE-911).
+    pub(crate) fn agent_fallbacks(
+        &self,
+        manifest: &AgentManifest,
+    ) -> Vec<t3rnel_types::agent::FallbackModel> {
+        let dm = &self.config.default_model;
+        let provider = &manifest.model.provider;
+        let mut routes = manifest.fallback_models.clone();
+        if self.config.disable_fallback {
+            let elsewhere = !provider.is_empty() && provider != "default" && *provider != dm.provider;
+            if elsewhere && !routes.iter().any(|r| r.provider == dm.provider && r.model == dm.model) {
+                routes.push(t3rnel_types::agent::FallbackModel {
+                    provider: dm.provider.clone(),
+                    model: dm.model.clone(),
+                    api_key_env: Some(dm.api_key_env.clone()).filter(|k| !k.is_empty()),
+                    base_url: dm.base_url.clone(),
+                    weight: None,
+                    handles_errors: vec![],
+                });
+            }
+            routes = identical_model_fallbacks(&routes, provider, &manifest.model.model, dm);
+        }
+        for route in &mut routes {
+            if route.base_url.is_none() {
+                route.base_url = self.lookup_provider_url(&route.provider);
+            }
+        }
+        routes
+    }
+
     fn lookup_provider_url(&self, provider: &str) -> Option<String> {
         // 1. Boot-time config (from config.toml [provider_urls])
         if let Some(url) = self.config.provider_urls.get(provider) {
@@ -7221,16 +7240,7 @@ impl T3rnelKernel {
         )];
 
         // 2. Per-agent fallback models from the manifest.
-        let own_fallbacks = if self.config.disable_fallback {
-            identical_model_fallbacks(
-                &manifest.fallback_models,
-                agent_provider,
-                &manifest.model.model,
-                &self.config.default_model,
-            )
-        } else {
-            manifest.fallback_models.clone()
-        };
+        let own_fallbacks = self.agent_fallbacks(manifest);
         {
             for fb in &own_fallbacks {
                 // Resolve "default" provider/model to the kernel's configured defaults,
@@ -12059,6 +12069,49 @@ system_prompt = "You are a test agent."
             }
         });
         (url, calls)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_locked_model_can_fail_over_to_the_default_provider_serving_it() {
+        use t3rnel_types::agent::FallbackModel;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home_dir = tmp.path().join("t3rnel-default-route");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        let url = "http://127.0.0.1:9/v1".to_string();
+        let mut config = KernelConfig {
+            home_dir: home_dir.clone(),
+            data_dir: home_dir.join("data"),
+            disable_fallback: true,
+            ..KernelConfig::default()
+        };
+        config.default_model.provider = "beta".to_string();
+        config.default_model.model = "locked-model".to_string();
+        config.default_model.api_key_env = "T3RNEL_TEST_PROVIDER_KEY".to_string();
+        config.provider_urls.insert("beta".to_string(), url.clone());
+        let _key = EnvVarGuard::set("T3RNEL_TEST_PROVIDER_KEY", "test");
+        let kernel = T3rnelKernel::boot_with_config(config).expect("kernel boots");
+
+        let mut manifest = test_manifest("locked", "one model", vec![]);
+        manifest.model.provider = "alpha".to_string();
+        manifest.model.model = "locked-model".to_string();
+        manifest.fallback_models = vec![FallbackModel {
+            provider: "gamma".to_string(),
+            model: "another-model".to_string(),
+            api_key_env: None,
+            base_url: None,
+            weight: None,
+            handles_errors: vec![],
+        }];
+
+        let routes = kernel.agent_fallbacks(&manifest);
+        assert_eq!(routes.len(), 1, "another model never answers");
+        assert_eq!(routes[0].provider, "beta");
+        assert_eq!(routes[0].model, "locked-model");
+        assert_eq!(routes[0].base_url.as_deref(), Some(url.as_str()));
+
+        manifest.fallback_models = routes;
+        assert_eq!(kernel.agent_fallbacks(&manifest).len(), 1, "added once");
     }
 
     #[tokio::test(flavor = "multi_thread")]

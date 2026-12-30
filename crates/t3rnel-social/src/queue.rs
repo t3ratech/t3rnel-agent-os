@@ -209,7 +209,7 @@ impl Queue {
             match outcome {
                 AttemptOutcome::Published => r.state = DestinationState::Published,
                 AttemptOutcome::Unconfirmed => r.state = DestinationState::Unconfirmed,
-                AttemptOutcome::Refused | AttemptOutcome::Failed => {
+                AttemptOutcome::Refused | AttemptOutcome::Failed | AttemptOutcome::NotSent => {
                     // Failed stays retryable by the scheduler's decision;
                     // refused goes back to Queued so a later slot can retry
                     // once spacing/quota clears. A refused row with no

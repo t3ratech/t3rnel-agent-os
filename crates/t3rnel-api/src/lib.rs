@@ -56,6 +56,7 @@ pub mod session_auth;
 pub mod session_bridge;
 pub mod social_digest;
 pub mod social_fabric;
+pub mod video_scoreboard;
 pub mod stream_chunker;
 pub mod stream_dedup;
 pub mod types;

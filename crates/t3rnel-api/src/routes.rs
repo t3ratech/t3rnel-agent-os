@@ -803,19 +803,14 @@ pub async fn send_message(
     let trace_id = new_trace_id();
     set_span_trace_parent(&tracing::Span::current(), &trace_id);
 
-    match append_text_to_agent_session_by_id(&state, agent_id, &req.message, None).await {
-        Ok(()) => {
-            state.kernel.audit_log.record(
-                &id,
-                t3rnel_runtime::audit::AuditAction::AgentMessage,
-                format!("pending_user_turn agent_id={} text={}", id, req.message),
-                "ok",
-            );
-        }
-        Err(e) => {
-            tracing::warn!("failed to persist pending user turn for agent {id}: {e}");
-        }
-    }
+    // The agent loop persists the user turn under the agent's lock; writing the
+    // session from here raced the turn already running and lost or split messages.
+    state.kernel.audit_log.record(
+        &id,
+        t3rnel_runtime::audit::AuditAction::AgentMessage,
+        format!("user_turn agent_id={} text={}", id, req.message),
+        "ok",
+    );
 
     // Resolve file attachments into image content blocks.
     // Pass them as content_blocks so the LLM receives them in the current turn
@@ -832,18 +827,31 @@ pub async fn send_message(
     };
 
     let kernel_handle: Arc<dyn KernelHandle> = state.kernel.clone() as Arc<dyn KernelHandle>;
-    match state
-        .kernel
-        .send_message_with_handle_and_blocks(
-            agent_id,
-            &req.message,
-            Some(kernel_handle),
-            content_blocks,
-            req.sender_id,
-            req.sender_name,
-        )
-        .await
-    {
+    // The turn runs as its own task: a caller that hangs up (a gateway timeout, a
+    // closed tab) must not cancel an instruction halfway through its tools.
+    let turn = {
+        let kernel = Arc::clone(&state.kernel);
+        let text = req.message.clone();
+        let (sender_id, sender_name) = (req.sender_id.clone(), req.sender_name.clone());
+        tokio::spawn(tracing::Instrument::in_current_span(async move {
+            kernel
+                .send_message_with_handle_and_blocks(
+                    agent_id,
+                    &text,
+                    Some(kernel_handle),
+                    content_blocks,
+                    sender_id,
+                    sender_name,
+                )
+                .await
+        }))
+    };
+    let outcome = turn.await.unwrap_or_else(|e| {
+        Err(t3rnel_kernel::error::KernelError::T3rnel(
+            t3rnel_types::error::T3rnelError::Internal(format!("agent turn failed: {e}")),
+        ))
+    });
+    match outcome {
         Ok(result) => {
             // Strip <think>...</think> blocks from model output
             let cleaned = crate::ws::strip_think_tags(&result.response);
@@ -16628,6 +16636,18 @@ pub async fn reject_request(
 pub async fn list_pending_actions() -> impl IntoResponse {
     let items = crate::pending_actions::list_pending();
     Json(serde_json::json!({ "items": items, "total": items.len() }))
+}
+
+/// GET /api/pending-actions/{id} — one item whatever its state, so whoever
+/// raised an ask can read the decision.
+pub async fn get_pending_action(Path(id): Path<String>) -> impl IntoResponse {
+    match crate::pending_actions::get_pending(&id) {
+        Some(item) => (StatusCode::OK, Json(serde_json::json!(item))),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "no such pending item"})),
+        ),
+    }
 }
 
 /// POST /api/pending-actions — register an ask.

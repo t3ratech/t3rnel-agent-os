@@ -217,6 +217,11 @@ pub fn build(config: &SocialConfig, state_dir: &Path) -> SocialResult<Option<Arc
     Ok(Some(fabric))
 }
 
+/// Whether the account holds a key for the Zernio provider.
+fn has_zernio_key(account: &SocialAccount) -> bool {
+    account.provider.as_deref() == Some("zernio") || account.credential_refs.contains_key("zernio")
+}
+
 impl SocialFabric {
     fn digest_state_path(&self) -> std::path::PathBuf {
         self.state_dir.join("social").join("digest-state.json")
@@ -255,6 +260,61 @@ impl SocialFabric {
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
+    }
+
+    /// Read every enabled video account and render the scoreboard, with the
+    /// change over the last `hours`.
+    pub async fn video_scoreboard(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        hours: u32,
+    ) -> (String, Vec<crate::video_scoreboard::PlatformRow>) {
+        use crate::video_scoreboard as board;
+        let mut accounts: Vec<(&String, &SocialAccount)> = self
+            .accounts
+            .iter()
+            .filter(|(_, a)| !a.disabled && board::is_video_account(&a.platform, has_zernio_key(a)))
+            .collect();
+        accounts.sort_by_key(|(id, a)| (board::VIDEO_PLATFORMS.iter().position(|p| *p == a.platform), (*id).clone()));
+        let removed = board::removed_posts(&self.state_dir.join("social").join("video-removed.json"));
+        let removed = &removed;
+        let reads = accounts.into_iter().map(|(id, account)| async move {
+            // Zernio reports views, shares and media type; Meta reports none of
+            // them, so an account with a Zernio key is read through it.
+            let read = |kind, query| async move {
+                let answer = async {
+                    if has_zernio_key(account) {
+                        self.publisher.read_via("zernio", account, kind, query).await
+                    } else {
+                        self.publisher.read(account, kind, query).await
+                    }
+                };
+                match tokio::time::timeout(Duration::from_secs(30), answer).await {
+                    Ok(answer) => answer.map_err(|e| e.to_string()),
+                    Err(_) => Err("timed out after 30s".to_string()),
+                }
+            };
+            let (status, posts) = tokio::join!(
+                read(ReadKind::AccountStatus, Value::Null),
+                read(ReadKind::RecentPosts, json!({"limit": 100, "all": true})),
+            );
+            match removed {
+                Ok(removed) => board::platform_row(id, &account.platform, status, posts, removed),
+                // Counting deleted posts would overstate, so say it is unreadable.
+                Err(e) => board::platform_row(id, &account.platform, status, Err(e.clone()), &Default::default()),
+            }
+        });
+        let rows = futures::future::join_all(reads).await;
+        let history = match board::totals(&rows) {
+            Some(current) => board::record(&self.state_dir.join("social").join("video-stats.json"), current, now)
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "video scoreboard: history not kept");
+                    Vec::new()
+                }),
+            None => Vec::new(),
+        };
+        let text = board::render(&rows, board::baseline(&history, now, hours), hours);
+        (text, rows)
     }
 
     /// Build and send one digest. The state (last-sent time and the stats it
@@ -440,6 +500,11 @@ impl SocialFabric {
                 .collect::<Vec<_>>(),
         );
 
+        let (mut scoreboard, _) = self.video_scoreboard(now, period).await;
+        if !scoreboard.is_empty() {
+            scoreboard.push_str("\n\n");
+        }
+
         let mut sent = 0;
         for (enabled, kind, title, body) in [
             (
@@ -447,7 +512,7 @@ impl SocialFabric {
                 "digest.social.whatsapp",
                 "Social digest",
                 format!(
-                    "{halted}{}",
+                    "{scoreboard}{halted}{}",
                     crate::social_digest::insert_tags(
                         crate::social_digest::render_whatsapp(&accounts, period, now, offset, &blocked),
                         &tags_block,
@@ -459,7 +524,7 @@ impl SocialFabric {
                 "digest.social.slack",
                 "Social digest (limits and thresholds)",
                 format!(
-                    "{halted}{}",
+                    "{scoreboard}{halted}{}",
                     crate::social_digest::insert_tags(
                         crate::social_digest::insert_limits(
                             crate::social_digest::render_slack(&accounts, period, now, offset, &blocked),
@@ -966,8 +1031,18 @@ impl SocialPort for SocialFabric {
 // dashboard/CLI. Auth is the router's session middleware like every /api route.
 // ---------------------------------------------------------------------------
 
-/// POST /api/social/publish — `{account_id, class?, text, media?, settings?,
-/// scheduled_for?}`. Returns the destination record summary.
+/// The caller's fingerprint of the content (a video file's hash, say), so the
+/// duplicate gate can refuse the same file under new wording. Without one every
+/// request is its own content and only the text is compared.
+fn rest_content_hash(req: &Value) -> String {
+    match req.get("content_hash").and_then(Value::as_str).filter(|h| !h.is_empty()) {
+        Some(hash) => hash.to_string(),
+        None => format!("rest-{}", uuid::Uuid::new_v4()),
+    }
+}
+
+/// POST /api/social/publish — `{account_id, class?, text, content_hash?, media?,
+/// settings?, scheduled_for?}`. Returns the destination record summary.
 pub async fn publish_route(
     State(state): State<Arc<crate::routes::AppState>>,
     axum::Json(req): axum::Json<serde_json::Value>,
@@ -979,35 +1054,66 @@ pub async fn publish_route(
         )
             .into_response();
     };
-    let account_id = req
-        .get("account_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let text = req
-        .get("text")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    if account_id.is_empty() || text.is_empty() {
+    let Some(body) = rest_publish_body(&req) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             axum::Json(serde_json::json!({"error": "account_id and text are required"})),
         )
             .into_response();
+    };
+    match SocialPort::publish(fabric.as_ref(), &body.to_string()).await {
+        Ok(result) => {
+            let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
+            (axum::http::StatusCode::OK, axum::Json(v)).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
     }
-    let body = serde_json::json!({
+}
+
+/// The fabric request for a REST publish or vet body; `None` without an account and text.
+fn rest_publish_body(req: &Value) -> Option<Value> {
+    let field = |key: &str| req.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let (account_id, text) = (field("account_id")?, field("text")?);
+    Some(json!({
         "account_id": account_id,
-        "content_hash": format!("rest-{}", uuid::Uuid::new_v4()),
-        "class": req.get("class").and_then(|v| v.as_str()).unwrap_or("manual"),
+        "content_hash": rest_content_hash(req),
+        "class": field("class").unwrap_or("manual"),
         "content": {
             "text": text,
-            "media": req.get("media").cloned().unwrap_or(serde_json::json!([])),
-            "settings": req.get("settings").cloned().unwrap_or(serde_json::json!({})),
+            "media": req.get("media").cloned().unwrap_or(json!([])),
+            "settings": req.get("settings").cloned().unwrap_or(json!({})),
         },
-        "scheduled_for": req.get("scheduled_for").cloned().unwrap_or(serde_json::Value::Null),
-    });
-    match SocialPort::publish(fabric.as_ref(), &body.to_string()).await {
+        "scheduled_for": req.get("scheduled_for").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// POST /api/social/vet — the publish body; answers whether it would pass the
+/// content checks and the sentinel now: `{verdict: allow|refuse|down, findings}`.
+/// Publishes and writes nothing.
+pub async fn vet_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::Json(req): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    let Some(body) = rest_publish_body(&req) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({"error": "account_id and text are required"})),
+        )
+            .into_response();
+    };
+    let act = json!({"account_id": body["account_id"], "kind": "vet", "payload": body});
+    match SocialPort::act(fabric.as_ref(), &act.to_string()).await {
         Ok(result) => {
             let v: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
             (axum::http::StatusCode::OK, axum::Json(v)).into_response()
@@ -1034,6 +1140,39 @@ pub async fn records_route(
     };
     match fabric.open_records().await {
         Ok(records) => axum::Json(serde_json::json!({"records": records})).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/social/records/{id} — one destination record by id. A missing id
+/// answers `404 {"error": "record not found"}` so the ops client's
+/// idempotency-key probe can tell a real daemon from a dummy core.
+pub async fn records_one_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    match fabric.queue.get(&id).await {
+        Ok(Some(record)) => (
+            axum::http::StatusCode::OK,
+            axum::Json(publish_response(&record)),
+        )
+            .into_response(),
+        Ok(None) => (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({"error": "record not found"})),
+        )
+            .into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(serde_json::json!({"error": e.to_string()})),
@@ -1411,6 +1550,39 @@ pub async fn halts_route(
     axum::Json(serde_json::json!({"halts": halts})).into_response()
 }
 
+#[derive(serde::Deserialize)]
+pub struct VideosQuery {
+    hours: Option<u32>,
+    /// Also list every platform post with its own numbers.
+    #[serde(default)]
+    posts: bool,
+}
+
+/// GET /api/social/videos?hours=24[&posts=true] — the video scoreboard as text and rows.
+pub async fn videos_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::extract::Query(query): axum::extract::Query<VideosQuery>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    let hours = query.hours.unwrap_or(24).clamp(1, 168);
+    let (text, rows) = fabric.video_scoreboard(chrono::Utc::now(), hours).await;
+    let mut body = serde_json::json!({
+        "text": text,
+        "totals": crate::video_scoreboard::totals(&rows),
+        "accounts": rows,
+    });
+    if query.posts {
+        body["posts"] = serde_json::json!(rows.iter().flat_map(|r| &r.posts).collect::<Vec<_>>());
+    }
+    axum::Json(body).into_response()
+}
+
 /// POST /api/social/accounts/{id}/resume — the operator lifts a halt.
 pub async fn resume_route(
     State(state): State<Arc<crate::routes::AppState>>,
@@ -1426,4 +1598,27 @@ pub async fn resume_route(
     let lifted = fabric.publisher.resume(&id).await;
     tracing::warn!(account = %id, lifted, "social halt lifted by the operator");
     axum::Json(serde_json::json!({"account_id": id, "lifted": lifted})).into_response()
+}
+
+#[cfg(test)]
+mod rest_publish_tests {
+    use super::*;
+
+    #[test]
+    fn a_publish_or_vet_body_needs_an_account_and_text() {
+        assert!(rest_publish_body(&json!({"text": "hi"})).is_none());
+        assert!(rest_publish_body(&json!({"account_id": "a", "text": ""})).is_none());
+        let body = rest_publish_body(&json!({"account_id": "a", "text": "hi", "content_hash": "h"})).unwrap();
+        assert_eq!(body["class"], "manual");
+        assert_eq!(body["content_hash"], "h");
+        assert_eq!(body["content"]["text"], "hi");
+        assert_eq!(body["content"]["media"], json!([]));
+    }
+
+    #[test]
+    fn a_callers_content_hash_is_kept_and_absent_ones_never_collide() {
+        assert_eq!(rest_content_hash(&json!({"content_hash": "abc"})), "abc");
+        let (a, b) = (rest_content_hash(&json!({})), rest_content_hash(&json!({"content_hash": ""})));
+        assert!(a.starts_with("rest-") && b.starts_with("rest-") && a != b);
+    }
 }

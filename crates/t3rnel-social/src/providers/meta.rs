@@ -502,6 +502,15 @@ impl SocialProvider for MetaProvider {
         &["page_id", "ig_user_id", "threads_user_id"]
     }
 
+    /// Meta is only sent images it can fetch from a public URL. Files, bytes
+    /// and video go to the next provider on the route.
+    fn accepts(&self, content: &PostContent) -> bool {
+        content.media.iter().all(|m| {
+            matches!(m.source, MediaSource::Url { .. })
+                && !m.mime.as_deref().is_some_and(|mime| mime.starts_with("video"))
+        })
+    }
+
     async fn publish(
         &self,
         account: &SocialAccount,
@@ -1502,5 +1511,37 @@ impl SocialProvider for MetaProvider {
             .and_then(|v| v.pointer("/error/code").and_then(Value::as_i64));
         let msg: String = body.chars().take(200).collect();
         Some(Self::classify(status, code, &msg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::MediaItem;
+
+    fn content(source: Option<(MediaSource, &str)>) -> PostContent {
+        PostContent {
+            text: "t".into(),
+            media: source
+                .into_iter()
+                .map(|(source, mime)| MediaItem {
+                    source,
+                    mime: Some(mime.into()),
+                    alt_text: None,
+                })
+                .collect(),
+            settings: Value::Null,
+        }
+    }
+
+    #[test]
+    fn meta_takes_text_and_public_images_but_not_video_or_files() {
+        let provider = MetaProvider::new();
+        let url = || MediaSource::Url { url: "https://example.com/a".into() };
+        let path = || MediaSource::Path { path: "/tmp/a".into() };
+        assert!(provider.accepts(&content(None)));
+        assert!(provider.accepts(&content(Some((url(), "image/png")))));
+        assert!(!provider.accepts(&content(Some((url(), "video/mp4")))));
+        assert!(!provider.accepts(&content(Some((path(), "image/png")))));
     }
 }

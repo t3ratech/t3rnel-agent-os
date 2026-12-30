@@ -42,6 +42,9 @@ pub const PLATFORMS: &[&str] = &[
     "mastodon",
 ];
 
+/// Stops a paging loop that never ends; 3000 posts a year per account.
+const MAX_ANALYTICS_PAGES: u64 = 30;
+
 /// Platforms that cannot publish text alone.
 const MEDIA_REQUIRED: &[&str] = &["instagram", "pinterest", "tiktok"];
 /// Platforms needing a title of their own.
@@ -175,33 +178,40 @@ impl ZernioProvider {
             }
         };
 
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str(&mime)
-            .map_err(|e| SocialError::InvalidMedia(format!("bad mime {mime}: {e}")))?;
-        let form = reqwest::multipart::Form::new().part("files", part);
-
+        // `POST /media` refuses anything over a few MB (HTTP 413), so every
+        // file goes to storage through a presigned URL (up to 5 GB).
         let base = Self::base(credential);
         let response = self
             .client
-            .post(format!("{base}/media"))
+            .post(format!("{base}/media/presign"))
             .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
-            .multipart(form)
+            .json(&json!({"filename": filename, "contentType": mime, "size": bytes.len()}))
             .send()
             .await?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
+        let link = |key: &str| body.get(key).and_then(Value::as_str).filter(|u| !u.is_empty());
+        let (Some(upload_url), Some(public_url)) = (link("uploadUrl"), link("publicUrl")) else {
             return Err(SocialError::PlatformError(format!(
-                "zernio media upload HTTP {status}: {body}"
+                "zernio media presign HTTP {status}: no upload link: {}",
+                body.get("error").and_then(Value::as_str).unwrap_or("unknown error")
+            )));
+        };
+        // The link carries its own signature; the API key is not sent with it.
+        let stored = self
+            .client
+            .put(upload_url)
+            .header(reqwest::header::CONTENT_TYPE, mime.as_str())
+            .body(bytes)
+            .send()
+            .await?;
+        if !stored.status().is_success() {
+            return Err(SocialError::PlatformError(format!(
+                "zernio media upload HTTP {}",
+                stored.status()
             )));
         }
-        body.pointer("/files/0/url")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| {
-                SocialError::PlatformError(format!("media upload returned no url: {body}"))
-            })
+        Ok(public_url.to_string())
     }
 
     /// Turn a MediaItem into the `mediaItems[]` entry Zernio expects.
@@ -270,7 +280,15 @@ impl ZernioProvider {
             if let Some(share) = content.settings.get("share_to_feed").and_then(Value::as_bool) {
                 specific.insert("shareToFeed".into(), Value::Bool(share));
             }
-            if let Some(content_type) = content.settings.get("content_type").and_then(Value::as_str) {
+            // Only the values Zernio defines: a plain video is already a Reel on
+            // Instagram, and a Facebook Page needs `reel` to get one.
+            let allowed: &[&str] = if platform == "facebook" { &["reel", "story"] } else { &["story"] };
+            if let Some(content_type) = content
+                .settings
+                .get("content_type")
+                .and_then(Value::as_str)
+                .filter(|t| allowed.contains(t))
+            {
                 specific.insert("contentType".into(), Value::String(content_type.to_string()));
             }
         }
@@ -286,15 +304,8 @@ impl ZernioProvider {
                 specific.insert("visibility".into(), Value::String(privacy.to_string()));
             }
         }
-        if platform == "tiktok" {
-            if let Some(aigc) = content
-                .settings
-                .get("is_aigc")
-                .or_else(|| content.settings.get("contains_synthetic_media"))
-                .and_then(Value::as_bool)
-            {
-                specific.insert("isAigc".into(), Value::Bool(aigc));
-            }
+        if platform == "threads" && synthetic_media(content) {
+            specific.insert("isAiGenerated".into(), Value::Bool(true));
         }
         if let Some(thumb) = content.settings.get("thumbnail_url").and_then(Value::as_str) {
             net_guard::guard_url(thumb)?;
@@ -350,6 +361,28 @@ impl ZernioProvider {
     }
 }
 
+/// Whether the post must be labelled as AI-made.
+fn synthetic_media(content: &PostContent) -> bool {
+    ["is_aigc", "contains_synthetic_media"]
+        .iter()
+        .any(|key| content.settings.get(*key).and_then(Value::as_bool) == Some(true))
+}
+
+/// TikTok refuses a direct post without these. The consent fields state that
+/// the sender has seen the video and asked for it to be posted.
+fn tiktok_settings(content: &PostContent) -> Value {
+    let private = content.settings.get("visibility").and_then(Value::as_str) == Some("private");
+    json!({
+        "privacyLevel": if private { "SELF_ONLY" } else { "PUBLIC_TO_EVERYONE" },
+        "allowComment": true,
+        "allowDuet": true,
+        "allowStitch": true,
+        "contentPreviewConfirmed": true,
+        "expressConsentGiven": true,
+        "videoMadeWithAi": synthetic_media(content),
+    })
+}
+
 impl Default for ZernioProvider {
     fn default() -> Self {
         Self::new()
@@ -387,7 +420,9 @@ impl SocialProvider for ZernioProvider {
 
         let mut media_items = Vec::with_capacity(content.media.len());
         for item in &content.media {
-            media_items.push(self.media_entry(credential, item).await?);
+            // Nothing is posted yet, so a failure here is safe to retry.
+            let entry = self.media_entry(credential, item).await;
+            media_items.push(entry.map_err(|e| SocialError::NotSent(e.to_string()))?);
         }
 
         let mut body = json!({
@@ -396,6 +431,9 @@ impl SocialProvider for ZernioProvider {
         });
         if !media_items.is_empty() {
             body["mediaItems"] = Value::Array(media_items);
+        }
+        if platform == "tiktok" {
+            body["tiktokSettings"] = tiktok_settings(&content);
         }
         // Scheduled publishing (RFC-3339 timestamp) replaces Postiz scheduling.
         if let Some(scheduled) = content
@@ -547,7 +585,10 @@ impl SocialProvider for ZernioProvider {
                     {
                         let pd = entry.pointer("/metadata/profileData").cloned().unwrap_or(Value::Null);
                         let num = |k: &str| pd.get(k).and_then(Value::as_i64);
-                        if let Some(f) = num("followersCount") {
+                        // Facebook Pages carry it beside the profile data.
+                        if let Some(f) = num("followersCount")
+                            .or_else(|| entry.get("followersCount").and_then(Value::as_i64))
+                        {
                             out["followers"] = json!(f);
                         }
                         if let Some(p) = num("postsCount").or_else(|| num("mediaCount")) {
@@ -566,32 +607,49 @@ impl SocialProvider for ZernioProvider {
                 let base = Self::base(credential);
                 let account_id = self.resolve_account_id(credential, account).await?;
                 let limit = query.get("limit").and_then(Value::as_u64).unwrap_or(100).min(200);
-                let response = self
-                    .client
-                    .get(format!("{base}/analytics"))
-                    .query(&[("accountId", account_id)])
-                    .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
-                    .send()
-                    .await?;
-                let status = response.status().as_u16();
-                let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse().ok());
-                let body: Value = response.json().await.unwrap_or(Value::Null);
-                if !(200..300).contains(&status) {
-                    return Err(crate::providers::zernio_engage::api_error(
-                        status, &body, retry_after, false,
-                    ));
+                // `all` reads every page of the past year, for totals; the
+                // default is the newest posts of the last 90 days.
+                let all = query.get("all").and_then(Value::as_bool) == Some(true);
+                let mut fetched: Vec<Value> = Vec::new();
+                for page in 1..=MAX_ANALYTICS_PAGES {
+                    let mut params = vec![
+                        ("accountId", account_id.clone()),
+                        ("limit", limit.min(100).to_string()),
+                        ("page", page.to_string()),
+                    ];
+                    if all {
+                        let from = chrono::Utc::now() - chrono::Duration::days(365);
+                        params.push(("fromDate", from.format("%Y-%m-%d").to_string()));
+                    }
+                    let response = self
+                        .client
+                        .get(format!("{base}/analytics"))
+                        .query(&params)
+                        .header(reqwest::header::AUTHORIZATION, Self::auth(credential)?)
+                        .send()
+                        .await?;
+                    let status = response.status().as_u16();
+                    let retry_after = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse().ok());
+                    let body: Value = response.json().await.unwrap_or(Value::Null);
+                    if !(200..300).contains(&status) {
+                        return Err(crate::providers::zernio_engage::api_error(
+                            status, &body, retry_after, false,
+                        ));
+                    }
+                    fetched.extend(body.get("posts").and_then(Value::as_array).cloned().unwrap_or_default());
+                    // Zernio can return a short page before the last one.
+                    let pages = body.pointer("/pagination/pages").and_then(Value::as_u64).unwrap_or(1);
+                    if !all || page >= pages {
+                        break;
+                    }
                 }
-                let posts = body
-                    .get("posts")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
+                let posts = fetched
                     .into_iter()
-                    .take(limit as usize)
+                    .take(if all { usize::MAX } else { limit as usize })
                     .filter_map(|p| {
                         let at = p
                             .get("publishedAt")
@@ -611,6 +669,18 @@ impl SocialProvider for ZernioProvider {
                         }
                         if let Some(l) = num(&["likes", "reactions", "upvotes"]) {
                             out["upvotes"] = json!(l);
+                        }
+                        if let Some(v) = num(&["views"]) {
+                            out["views"] = json!(v);
+                        }
+                        if let Some(s) = num(&["shares", "reposts"]) {
+                            out["shares"] = json!(s);
+                        }
+                        if let Some(m) = p.get("mediaType").and_then(Value::as_str) {
+                            out["media"] = json!(m);
+                        }
+                        if let Some(u) = p.get("platformPostUrl").and_then(Value::as_str) {
+                            out["url"] = json!(u);
                         }
                         Some(out)
                     })
@@ -690,7 +760,7 @@ mod tests {
             .platform_entry(&acct("instagram"), "acc-1", &ig)
             .expect("valid IG reel entry");
         assert_eq!(entry["platformSpecificData"]["shareToFeed"], true);
-        assert_eq!(entry["platformSpecificData"]["contentType"], "reels");
+        assert!(entry["platformSpecificData"].get("contentType").is_none());
         assert_eq!(
             entry["platformSpecificData"]["thumbnailUrl"],
             "https://93.184.216.34/cover.jpg"
@@ -716,10 +786,128 @@ mod tests {
             media: vec![],
             settings: json!({"contains_synthetic_media": true}),
         };
-        let tt_entry = provider
-            .platform_entry(&acct("tiktok"), "acc-3", &tt)
-            .expect("valid TikTok entry");
-        assert_eq!(tt_entry["platformSpecificData"]["isAigc"], true);
+        let settings = tiktok_settings(&tt);
+        assert_eq!(settings["privacyLevel"], "PUBLIC_TO_EVERYONE");
+        assert_eq!(settings["videoMadeWithAi"], true);
+        assert_eq!(settings["contentPreviewConfirmed"], true);
+
+        let threads = provider
+            .platform_entry(&acct("threads"), "acc-4", &tt)
+            .expect("valid Threads entry");
+        assert_eq!(threads["platformSpecificData"]["isAiGenerated"], true);
+
+        let fb = PostContent {
+            text: "reel".into(),
+            media: vec![],
+            settings: json!({"content_type": "reel"}),
+        };
+        let fb_entry = provider
+            .platform_entry(&acct("facebook"), "acc-5", &fb)
+            .expect("valid Facebook reel entry");
+        assert_eq!(fb_entry["platformSpecificData"]["contentType"], "reel");
+    }
+
+    /// Answer `count` requests with `reply(base, request_index)`, then hang up.
+    /// Returns the base URL and the requests seen.
+    async fn stub_server(
+        count: usize,
+        reply: impl Fn(&str, usize) -> Value + Send + 'static,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server_base = base.clone();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for index in 0..count {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    request.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let Some(end) = text.find("\r\n\r\n") else { continue };
+                    let length: usize = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    if request.len() >= end + 4 + length || n == 0 {
+                        break;
+                    }
+                }
+                let body = reply(&server_base, index).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                seen.push(String::from_utf8_lossy(&request).to_string());
+            }
+            seen
+        });
+        (base, server)
+    }
+
+    /// Totals read every page, past a short one.
+    #[tokio::test]
+    async fn recent_posts_can_read_every_page() {
+        let (base, server) = stub_server(2, |_, index| {
+            let video = json!({"publishedAt": "2026-12-01T00:00:00Z", "mediaType": "video",
+                "platformPostUrl": format!("https://example.com/{index}")});
+            json!({"posts": [video], "pagination": {"pages": 2}})
+        })
+        .await;
+        let mut credential = Credential::new("k");
+        credential.fields.push(("base_url".into(), base));
+        credential.fields.push(("account_id".into(), "a1".into()));
+        let read = ZernioProvider::new()
+            .read(&acct("threads"), &credential, ReadKind::RecentPosts, json!({"all": true}))
+            .await
+            .unwrap();
+        assert_eq!(read["posts"].as_array().unwrap().len(), 2);
+        assert_eq!(read["posts"][1]["url"], "https://example.com/1");
+        let seen = server.await.unwrap();
+        assert!(seen[1].contains("page=2") && seen[1].contains("fromDate="), "{}", seen[1]);
+    }
+
+    /// A file is put to the presigned link without the API key, and the post
+    /// gets the public URL.
+    #[tokio::test]
+    async fn local_media_is_uploaded_through_a_presigned_link() {
+        let (base, server) = stub_server(2, |server_base, _| {
+            json!({
+                "uploadUrl": format!("{server_base}/storage/v.mp4"),
+                "publicUrl": "https://media.example.com/v.mp4",
+            })
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("v.mp4");
+        std::fs::write(&file, b"the video bytes").unwrap();
+        let mut credential = Credential::new("secret-key");
+        credential.fields.push(("base_url".into(), base));
+        let item = MediaItem {
+            source: MediaSource::Path { path: file.display().to_string() },
+            mime: Some("video/mp4".into()),
+            alt_text: None,
+        };
+        let entry = ZernioProvider::new().media_entry(&credential, &item).await.unwrap();
+        assert_eq!(entry, json!({"type": "video", "url": "https://media.example.com/v.mp4"}));
+
+        // The server has hung up, so the next upload fails before any post.
+        let post = PostContent { text: "t".into(), media: vec![item.clone()], settings: Value::Null };
+        credential.fields.push(("account_id".into(), "a1".into()));
+        let failed = ZernioProvider::new().publish(&acct("youtube"), &credential, post).await;
+        assert!(matches!(failed, Err(SocialError::NotSent(_))), "{failed:?}");
+
+        let seen = server.await.unwrap();
+        assert!(seen[0].starts_with("POST /media/presign "), "{}", seen[0]);
+        assert!(seen[0].contains("\"contentType\":\"video/mp4\""), "{}", seen[0]);
+        assert!(seen[1].starts_with("PUT /storage/v.mp4 "), "{}", seen[1]);
+        assert!(seen[1].ends_with("the video bytes"), "{}", seen[1]);
+        assert!(!seen[1].contains("secret-key"), "the API key must not go to storage");
     }
 
     #[test]

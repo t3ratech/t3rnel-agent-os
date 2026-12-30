@@ -135,8 +135,10 @@ pub const REFERENCE: &[(&str, RiskClass)] = &[
     // (docs/sections/18 §8 step 3). Sending anything over a channel is an
     // external effect; reading thread state is a read.
     ("comms.approval.request", ExternalEffect),
+    ("comms.channel.ensure", ExternalEffect),
     ("comms.message.reply", ExternalEffect),
     ("comms.notify.send", ExternalEffect),
+    ("comms.publish.post", ExternalEffect),
     ("comms.thread.read", Read),
     ("diagnostics.read", Read),
     ("doc.edit", WriteReversible),
@@ -212,6 +214,17 @@ pub const REFERENCE: &[(&str, RiskClass)] = &[
     ("trade.positions.read", Read),
     ("ui.event.emit", WriteReversible),
     ("ui.widget.provide", WriteReversible),
+    // video.* — the video-growth connector plugin domain. Planning, drafting and
+    // rendering change only plugin-private state; submitting a bundle puts a
+    // video on a third-party platform.
+    ("video.bundle.submit", ExternalEffect),
+    ("video.experiment.score", WriteReversible),
+    ("video.facts.sync", WriteReversible),
+    ("video.knowledge.export", Read),
+    ("video.opportunity.plan", WriteReversible),
+    ("video.policy.check", Read),
+    ("video.render.enqueue", WriteReversible),
+    ("video.script.draft", WriteReversible),
     ("workspace.list", Read),
     ("workspace.open", WriteReversible),
     ("workspace.read", Read),
@@ -224,6 +237,12 @@ mod tests {
 
     fn id(s: &str) -> CapabilityId {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn publishing_a_video_is_an_external_effect() {
+        assert_eq!(id("video.bundle.submit").reference_risk(), Some(RiskClass::ExternalEffect));
+        assert_eq!(id("video.render.enqueue").reference_risk(), Some(RiskClass::WriteReversible));
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! Implements `ChannelBridgeHandle` on `T3rnelKernel` and provides the
 //! `start_channel_bridge()` entry point called by the daemon.
 
-use t3rnel_channels::bridge::{BridgeManager, ChannelAuthority, ChannelBridgeHandle};
+use t3rnel_channels::bridge::{
+    BridgeManager, ChannelAuthority, ChannelBridgeHandle, OperatorConversation,
+};
 use t3rnel_channels::discord::DiscordAdapter;
 use t3rnel_channels::email::{AgentMailAdapter, EmailAdapter};
 use t3rnel_channels::google_chat::GoogleChatAdapter;
@@ -62,6 +64,27 @@ use t3rnel_types::agent::AgentId;
 use tracing::{error, info, warn};
 
 use t3rnel_runtime::str_utils::safe_truncate_str;
+
+/// `Some` when the Slack conversation is a DM or one the channel ledger manages.
+fn operator_channel(home: &std::path::Path, conversation_id: &str) -> Option<OperatorConversation> {
+    let spec = t3rnel_conversations::ChannelLedger::open(
+        &home.join("conversations").join("conversations.db"),
+    )
+    .ok()
+    .and_then(|ledger| {
+        ledger
+            .find_by_remote("slack", conversation_id)
+            .ok()
+            .flatten()
+    })
+    .map(|entry| entry.spec_key);
+    if spec.is_none() && !conversation_id.starts_with('D') {
+        return None;
+    }
+    Some(OperatorConversation {
+        agent: spec.and_then(|s| s.strip_prefix("agent.").map(str::to_string)),
+    })
+}
 
 /// Wraps `T3rnelKernel` to implement `ChannelBridgeHandle`.
 pub struct KernelBridgeAdapter {
@@ -855,6 +878,26 @@ impl ChannelBridgeHandle for KernelBridgeAdapter {
             .auth
             .authorize(user_id, &auth_action)
             .map_err(|e| e.to_string())
+    }
+
+    /// A listed operator writing in a DM or in a channel the system manages is
+    /// instructing it; `agent-<name>` channels belong to that agent.
+    async fn operator_conversation(
+        &self,
+        channel_type: &str,
+        conversation_id: &str,
+        user_id: &str,
+    ) -> Option<OperatorConversation> {
+        if channel_type != "slack" {
+            return None;
+        }
+        let operators = self.kernel.config.conversations.operators.get(channel_type)?;
+        operators.get(user_id)?;
+        operator_channel(&self.kernel.config.home_dir, conversation_id)
+    }
+
+    fn instruction_inbox(&self) -> Option<std::path::PathBuf> {
+        Some(self.kernel.config.home_dir.join("channels").join("inbox"))
     }
 
     /// Inbound authority gate (comms spec §6.2): when
@@ -2271,5 +2314,30 @@ mod tests {
 
         let feishu = config.channels.feishu.expect("feishu config should exist");
         assert_eq!(feishu.mode, t3rnel_types::config::FeishuMode::Websocket);
+    }
+}
+
+#[cfg(test)]
+mod operator_channel_tests {
+    use super::operator_channel;
+
+    #[test]
+    fn managed_channels_and_dms_take_instructions_and_agent_channels_name_the_agent() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("conversations")).unwrap();
+        let ledger = t3rnel_conversations::ChannelLedger::open(
+            &home.path().join("conversations").join("conversations.db"),
+        )
+        .unwrap();
+        for (spec, id) in [("agent.coder", "C1"), ("public.social", "C2")] {
+            ledger
+                .upsert("slack", spec, id, spec, "channel", "private", "reconciler", true)
+                .unwrap();
+        }
+        let agent = |id: &str| operator_channel(home.path(), id).map(|c| c.agent);
+        assert_eq!(agent("C1"), Some(Some("coder".to_string())));
+        assert_eq!(agent("C2"), Some(None));
+        assert_eq!(agent("D9"), Some(None));
+        assert_eq!(agent("C-client-channel"), None);
     }
 }

@@ -19,6 +19,11 @@ pub enum SocialError {
     #[error("invalid media: {0}")]
     InvalidMedia(String),
 
+    /// The post was never submitted (its media could not be uploaded), so
+    /// trying again cannot duplicate it.
+    #[error("nothing was sent: {0}")]
+    NotSent(String),
+
     #[error("platform error: {0}")]
     PlatformError(String),
 

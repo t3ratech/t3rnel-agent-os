@@ -5121,6 +5121,7 @@ dependencies = [
  "sha1",
  "sha2",
  "t3rnel-types",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-test",

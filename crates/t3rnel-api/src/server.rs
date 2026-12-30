@@ -330,9 +330,18 @@ pub async fn build_router(
             "/api/social/publish",
             axum::routing::post(crate::social_fabric::publish_route),
         )
+        .route("/api/social/vet", axum::routing::post(crate::social_fabric::vet_route))
         .route(
             "/api/social/records",
             axum::routing::get(crate::social_fabric::records_route),
+        )
+        .route(
+            "/api/social/records/{id}",
+            axum::routing::get(crate::social_fabric::records_one_route),
+        )
+        .route(
+            "/api/social/videos",
+            axum::routing::get(crate::social_fabric::videos_route),
         )
         .route(
             "/api/social/halts",
@@ -856,6 +865,10 @@ pub async fn build_router(
         .route(
             "/api/pending-actions",
             axum::routing::get(routes::list_pending_actions).post(routes::create_pending_action),
+        )
+        .route(
+            "/api/pending-actions/{id}",
+            axum::routing::get(routes::get_pending_action),
         )
         .route(
             "/api/pending-actions/{id}/resolve",
@@ -1641,6 +1654,34 @@ fn choose_otlp_endpoint(
         .or_else(|| endpoint.filter(|value| !value.trim().is_empty()))
 }
 
+/// Whether the daemon answers its own health URL. A loaded machine can leave
+/// the first request unanswered for many seconds while the kernel boots, so one
+/// slow reply must not end the process (it took a running turn with it).
+async fn answers_own_health(
+    url: &str,
+    attempts: u32,
+    timeout: std::time::Duration,
+    pause: std::time::Duration,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("could not build HTTP client: {e}"))?;
+    let mut last = String::from("not tried");
+    for attempt in 1..=attempts {
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(()),
+            Ok(resp) => last = format!("status {}", resp.status()),
+            Err(e) => last = e.to_string(),
+        }
+        if attempt < attempts {
+            tracing::warn!(attempt, error = %last, "Daemon self-check not answered yet");
+            tokio::time::sleep(pause).await;
+        }
+    }
+    Err(last)
+}
+
 /// Start the T3rnel daemon: boot kernel + HTTP API server.
 ///
 /// This function blocks until Ctrl+C or a shutdown request.
@@ -1785,24 +1826,14 @@ pub async fn run_daemon(
                 self_addr
             };
             let url = format!("http://{probe_addr}/api/health");
-            match reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(5))
-                .build()
-            {
-                Ok(client) => match client.get(&url).send().await {
-                    Ok(resp) if resp.status().is_success() => {}
-                    other => {
-                        tracing::error!(
-                            result = ?other.map(|r| r.status().as_u16()),
-                            "Daemon self-check failed: /api/health unreachable on own listener — exiting"
-                        );
-                        std::process::exit(1);
-                    }
-                },
-                Err(e) => {
-                    tracing::error!("Daemon self-check could not build HTTP client: {e} — exiting");
-                    std::process::exit(1);
-                }
+            let timeout = std::time::Duration::from_secs(10);
+            let pause = std::time::Duration::from_secs(5);
+            if let Err(error) = answers_own_health(&url, 6, timeout, pause).await {
+                tracing::error!(
+                    %error,
+                    "Daemon self-check failed: /api/health unreachable on own listener — exiting"
+                );
+                std::process::exit(1);
             }
         });
     }
@@ -2071,5 +2102,46 @@ mod telemetry_tests {
     fn blank_otlp_endpoints_disable_export() {
         let endpoint = choose_otlp_endpoint(Some("  ".to_string()), Some(String::new()));
         assert_eq!(endpoint, None);
+    }
+}
+
+#[cfg(test)]
+mod self_check_tests {
+    use super::answers_own_health;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A server that drops the first `deaf` connections, then answers 200.
+    async fn server(deaf: usize) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/health", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut seen = 0;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen += 1;
+                if seen > deaf {
+                    let _ = socket.read(&mut [0u8; 1024]).await;
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await;
+                }
+            }
+        });
+        url
+    }
+
+    const WAIT: Duration = Duration::from_secs(2);
+    const PAUSE: Duration = Duration::from_millis(10);
+
+    #[tokio::test]
+    async fn a_slow_start_is_not_a_dead_daemon() {
+        let url = server(2).await;
+        assert!(answers_own_health(&url, 6, WAIT, PAUSE).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_still_fails() {
+        let url = server(usize::MAX).await;
+        assert!(answers_own_health(&url, 3, WAIT, PAUSE).await.is_err());
     }
 }
