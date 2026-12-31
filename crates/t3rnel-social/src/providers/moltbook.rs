@@ -264,6 +264,32 @@ fn error_detail(body: &str) -> String {
 }
 
 /// `Retry-After` seconds when the platform sends a usable one.
+/// Waits between attempts to send a `/verify` answer that never left.
+const VERIFY_RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
+
+/// Send again only when the request provably never left (DNS or connection failure): anything that
+/// reached Moltbook is not repeated.
+async fn while_unreachable<T, F, Fut>(waits: &[Duration], mut send: F) -> SocialResult<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = SocialResult<T>>,
+{
+    for wait in waits {
+        match send().await {
+            Err(SocialError::HttpClientError(e)) if e.is_connect() => {
+                tracing::warn!(error = %e, "moltbook unreachable; nothing was sent, trying again");
+                tokio::time::sleep(*wait).await;
+            }
+            done => return done,
+        }
+    }
+    send().await
+}
+
 fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u32> {
     headers
         .get(reqwest::header::RETRY_AFTER)
@@ -554,16 +580,14 @@ impl MoltbookProvider {
                 "no reader produced an answer ({how})"
             )));
         };
-        let sent = self
-            .post(
-                credential,
-                "/verify",
-                &json!({
-                    "verification_code": ch.code,
-                    "answer": solver::format_answer(answer),
-                }),
-            )
-            .await;
+        let reply = json!({
+            "verification_code": ch.code,
+            "answer": solver::format_answer(answer),
+        });
+        let sent = while_unreachable(&VERIFY_RETRY_WAITS, || {
+            self.post(credential, "/verify", &reply)
+        })
+        .await;
         let Err(e) = sent else {
             memory.accepted(&ch.text, answer);
             tracing::info!(answer = solver::format_answer(answer), %how, "moltbook challenge accepted");
@@ -1124,6 +1148,40 @@ fn candidate_answers(runs: &[solver::Solved], first: Option<f64>) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ISSUE-626: a DNS or route failure must not abandon a solved post.
+    #[tokio::test]
+    async fn only_an_answer_that_never_left_is_sent_again() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut tries = 0;
+        let sent = while_unreachable(&[Duration::ZERO; 2], || {
+            tries += 1;
+            let attempt = tries;
+            async move {
+                if attempt < 3 {
+                    reqwest::Client::new()
+                        .post(format!("http://{closed}/verify"))
+                        .send()
+                        .await?;
+                }
+                Ok::<_, SocialError>(attempt)
+            }
+        })
+        .await;
+        assert_eq!(sent.unwrap(), 3);
+
+        let mut tries = 0;
+        let refused = while_unreachable(&[Duration::ZERO; 2], || {
+            tries += 1;
+            async { Err::<(), _>(SocialError::PlatformError("Incorrect answer".into())) }
+        })
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(tries, 1);
+    }
 
     #[test]
     fn the_challenge_is_found_inside_the_post_or_the_comment() {

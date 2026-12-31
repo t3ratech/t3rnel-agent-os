@@ -149,7 +149,7 @@ pub struct RemoteAgentInfo {
 }
 
 /// Current protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Encode a wire message to bytes (4-byte big-endian length + JSON).
 pub fn encode_message(msg: &WireMessage) -> Result<Vec<u8>, serde_json::Error> {

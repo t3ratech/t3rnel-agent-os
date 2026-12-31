@@ -10,6 +10,7 @@
 
 use crate::message::*;
 use crate::registry::{PeerEntry, PeerRegistry, PeerState};
+use crate::secure::{self, Tls};
 
 use async_trait::async_trait;
 use dashmap::DashMap;
@@ -19,7 +20,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, error, info, warn};
 
@@ -171,6 +172,7 @@ pub struct PeerNode {
     /// SECURITY: Session key derived after handshake for per-message HMAC.
     #[allow(dead_code)]
     session_key: std::sync::Mutex<Option<String>>,
+    tls: Tls,
 }
 
 impl PeerNode {
@@ -202,6 +204,7 @@ impl PeerNode {
             start_time: Instant::now(),
             nonce_tracker: NonceTracker::new(),
             session_key: std::sync::Mutex::new(None),
+            tls: Tls::new()?,
         });
 
         let node_clone = Arc::clone(&node);
@@ -234,12 +237,15 @@ impl PeerNode {
         handle: Arc<dyn PeerHandle>,
     ) -> Result<(), WireError> {
         info!("OFP: connecting to peer at {}", addr);
-        let stream = TcpStream::connect(addr).await?;
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            binding,
+        } = self.tls.connect(addr).await?;
 
         // Send our handshake with HMAC authentication
         let our_nonce = uuid::Uuid::new_v4().to_string();
-        let auth_data = format!("{}{}", our_nonce, self.config.node_id);
+        let auth_data = format!("{}{}{}", our_nonce, self.config.node_id, binding);
         let auth_hmac = hmac_sign(&self.config.shared_secret, auth_data.as_bytes());
 
         let handshake = WireMessage {
@@ -279,7 +285,7 @@ impl PeerNode {
                 }
 
                 // SECURITY: Verify the ack HMAC
-                let expected_data = format!("{}{}", ack_nonce, node_id);
+                let expected_data = format!("{}{}{}", ack_nonce, node_id, binding);
                 if !hmac_verify(
                     &self.config.shared_secret,
                     expected_data.as_bytes(),
@@ -368,12 +374,15 @@ impl PeerNode {
             .get_peer(node_id)
             .ok_or_else(|| WireError::HandshakeFailed(format!("Unknown peer: {node_id}")))?;
 
-        let stream = TcpStream::connect(peer.address).await?;
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            binding,
+        } = self.tls.connect(peer.address).await?;
 
         // SECURITY: Perform HMAC handshake before sending any data
         let our_nonce = uuid::Uuid::new_v4().to_string();
-        let auth_data = format!("{}{}", our_nonce, self.config.node_id);
+        let auth_data = format!("{}{}{}", our_nonce, self.config.node_id, binding);
         let auth_hmac = hmac_sign(&self.config.shared_secret, auth_data.as_bytes());
 
         let handshake = WireMessage {
@@ -409,7 +418,7 @@ impl PeerNode {
                 if let Err(replay_err) = self.nonce_tracker.check_and_record(ack_nonce) {
                     return Err(WireError::HandshakeFailed(replay_err));
                 }
-                let expected_data = format!("{}{}", ack_nonce, ack_node_id);
+                let expected_data = format!("{}{}{}", ack_nonce, ack_node_id, binding);
                 if !hmac_verify(
                     &self.config.shared_secret,
                     expected_data.as_bytes(),
@@ -495,7 +504,11 @@ impl PeerNode {
         registry: &PeerRegistry,
         handle: &dyn PeerHandle,
     ) -> Result<(), WireError> {
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            binding,
+        } = node.tls.accept(stream).await?;
 
         // Read the incoming handshake request
         let msg = read_message(&mut reader).await?;
@@ -540,7 +553,7 @@ impl PeerNode {
                 }
 
                 // SECURITY: Verify the incoming HMAC
-                let expected_data = format!("{}{}", nonce, node_id);
+                let expected_data = format!("{}{}{}", nonce, node_id, binding);
                 if !hmac_verify(
                     &node.config.shared_secret,
                     expected_data.as_bytes(),
@@ -561,7 +574,7 @@ impl PeerNode {
 
                 // Send handshake ack with our own HMAC
                 let ack_nonce = uuid::Uuid::new_v4().to_string();
-                let ack_auth_data = format!("{}{}", ack_nonce, node.config.node_id);
+                let ack_auth_data = format!("{}{}{}", ack_nonce, node.config.node_id, binding);
                 let ack_hmac = hmac_sign(&node.config.shared_secret, ack_auth_data.as_bytes());
 
                 let ack = WireMessage {
@@ -701,8 +714,8 @@ async fn handle_request(
 ///
 /// If `session_key` is provided, all post-handshake messages use per-message HMAC.
 async fn connection_loop(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    reader: &mut secure::Reader,
+    writer: &mut secure::Writer,
     peer_node_id: &str,
     registry: &PeerRegistry,
     handle: &dyn PeerHandle,
@@ -814,8 +827,8 @@ pub fn derive_session_key(shared_secret: &str, our_nonce: &str, their_nonce: &st
 }
 
 /// Write a framed message (4-byte length + JSON) to a TCP stream.
-pub async fn write_message(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+pub async fn write_message<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     msg: &WireMessage,
 ) -> Result<(), WireError> {
     let bytes = encode_message(msg)?;
@@ -828,8 +841,8 @@ pub async fn write_message(
 ///
 /// Format: [4-byte length][JSON body][128-character hex HMAC]
 /// The HMAC covers the JSON body and prevents tampering on authenticated connections.
-pub async fn write_message_authenticated(
-    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+pub async fn write_message_authenticated<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     msg: &WireMessage,
     session_key: &str,
 ) -> Result<(), WireError> {
@@ -849,8 +862,8 @@ pub async fn write_message_authenticated(
 }
 
 /// Read a framed message (4-byte length + JSON) from a TCP stream.
-pub async fn read_message(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+pub async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
 ) -> Result<WireMessage, WireError> {
     let mut header = [0u8; 4];
     match reader.read_exact(&mut header).await {
@@ -880,8 +893,8 @@ pub async fn read_message(
 ///
 /// Expected format: [4-byte length][JSON body][128-character hex HMAC]
 /// Returns error if HMAC verification fails (tampered or forged message).
-pub async fn read_message_authenticated(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
+pub async fn read_message_authenticated<R: AsyncRead + Unpin>(
+    reader: &mut R,
     session_key: &str,
 ) -> Result<WireMessage, WireError> {
     let mut header = [0u8; 4];
@@ -928,43 +941,6 @@ pub async fn read_message_authenticated(
 
     let msg = serde_json::from_slice(json_bytes)?;
     Ok(msg)
-}
-
-/// Broadcast an HMAC-authenticated notification to all connected peers.
-///
-/// SECURITY: Each peer connection gets a unique HMAC signature derived from
-/// the shared secret and a fresh nonce, preventing forgery and replay attacks.
-pub async fn broadcast_notification(
-    registry: &PeerRegistry,
-    notification: WireNotification,
-    shared_secret: &str,
-) -> Vec<(String, WireError)> {
-    let peers = registry.connected_peers();
-    let mut errors = Vec::new();
-
-    for peer in peers {
-        let msg = WireMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: WireMessageKind::Notification(notification.clone()),
-        };
-
-        match TcpStream::connect(peer.address).await {
-            Ok(stream) => {
-                let (_, mut writer) = stream.into_split();
-                // SECURITY: Derive a per-message key from shared secret + fresh nonce
-                let nonce = uuid::Uuid::new_v4().to_string();
-                let session_key = hmac_sign(shared_secret, nonce.as_bytes());
-                if let Err(e) = write_message_authenticated(&mut writer, &msg, &session_key).await {
-                    errors.push((peer.node_id.clone(), e));
-                }
-            }
-            Err(e) => {
-                errors.push((peer.node_id.clone(), WireError::Io(e)));
-            }
-        }
-    }
-
-    errors
 }
 
 #[cfg(test)]
@@ -1087,8 +1063,11 @@ mod tests {
 
         // SECURITY TEST: Sending an AgentMessage without handshake must be rejected
         let addr = node.local_addr();
-        let stream = TcpStream::connect(addr).await.unwrap();
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            ..
+        } = Tls::new().unwrap().connect(addr).await.unwrap();
 
         let msg = WireMessage {
             id: "req-1".to_string(),
@@ -1128,8 +1107,11 @@ mod tests {
         let (node, _task) = PeerNode::start(config, registry, handle).await.unwrap();
 
         // SECURITY TEST: Sending a Ping without handshake must be rejected
-        let stream = TcpStream::connect(node.local_addr()).await.unwrap();
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            ..
+        } = Tls::new().unwrap().connect(node.local_addr()).await.unwrap();
 
         let msg = WireMessage {
             id: "ping-1".to_string(),
@@ -1160,8 +1142,11 @@ mod tests {
         let (node, _task) = PeerNode::start(config, registry, handle).await.unwrap();
 
         // SECURITY TEST: Sending a Discover without handshake must be rejected
-        let stream = TcpStream::connect(node.local_addr()).await.unwrap();
-        let (mut reader, mut writer) = stream.into_split();
+        let secure::Stream {
+            mut reader,
+            mut writer,
+            ..
+        } = Tls::new().unwrap().connect(node.local_addr()).await.unwrap();
 
         let msg = WireMessage {
             id: "disc-1".to_string(),
@@ -1222,6 +1207,93 @@ mod tests {
         let remote_agents = registry2.find_agents("echo");
         assert_eq!(remote_agents.len(), 1);
         assert_eq!(remote_agents[0].peer_node_id, "node-a");
+    }
+
+    async fn node(id: &str) -> (Arc<PeerNode>, PeerRegistry) {
+        let registry = PeerRegistry::new();
+        let config = PeerConfig {
+            node_id: id.to_string(),
+            shared_secret: "test-secret-for-unit-tests".to_string(),
+            ..PeerConfig::default()
+        };
+        let (node, _task) = PeerNode::start(config, registry.clone(), Arc::new(TestHandle::new()))
+            .await
+            .unwrap();
+        (node, registry)
+    }
+
+    /// ISSUE-634: what a listener on the network sees carries none of the conversation.
+    #[tokio::test]
+    async fn nothing_readable_crosses_the_network() {
+        let (server, _) = node("server-node-id").await;
+        let (client, registry) = node("client-node-id").await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let tap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tap_addr = tap.local_addr().unwrap();
+        let (to, log) = (server.local_addr(), seen.clone());
+        tokio::spawn(async move {
+            loop {
+                let (from_client, _) = tap.accept().await.unwrap();
+                let to_server = TcpStream::connect(to).await.unwrap();
+                let (cr, cw) = from_client.into_split();
+                let (sr, sw) = to_server.into_split();
+                for (mut reader, mut writer) in [(cr, sw), (sr, cw)] {
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        while let Ok(n @ 1..) = reader.read(&mut buf).await {
+                            log.lock().unwrap().extend_from_slice(&buf[..n]);
+                            if writer.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+        let handle = Arc::new(TestHandle::new());
+        client.connect_to_peer(tap_addr, handle.clone()).await.unwrap();
+        let reply = client
+            .send_to_peer("server-node-id", "echo", "marker-in-the-clear", None, handle)
+            .await
+            .unwrap();
+        assert_eq!(reply, "Echo from echo: marker-in-the-clear");
+        assert_eq!(registry.connected_count(), 1);
+
+        let seen = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(seen.len() > 1000, "the traffic went through the tap");
+        for secret in ["marker-in-the-clear", "server-node-id", "client-node-id", "Echo agent"] {
+            assert!(!seen.contains(secret), "{secret} was readable");
+        }
+    }
+
+    /// A relay holding its own TLS session with each side cannot pass the handshake on.
+    #[tokio::test]
+    async fn a_relay_in_the_middle_is_refused() {
+        let (server, server_registry) = node("server").await;
+        let (client, client_registry) = node("client").await;
+        let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        let to = server.local_addr();
+        tokio::spawn(async move {
+            let tls = Tls::new().unwrap();
+            let (tcp, _) = relay.accept().await.unwrap();
+            let mut a = tls.accept(tcp).await.unwrap();
+            let mut b = tls.connect(to).await.unwrap();
+            let _ = tokio::join!(
+                tokio::io::copy(&mut a.reader, &mut b.writer),
+                tokio::io::copy(&mut b.reader, &mut a.writer),
+            );
+        });
+
+        let refused = client
+            .connect_to_peer(relay_addr, Arc::new(TestHandle::new()))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("403"), "{refused}");
+        assert_eq!(server_registry.connected_count(), 0);
+        assert_eq!(client_registry.connected_count(), 0);
     }
 
     #[test]

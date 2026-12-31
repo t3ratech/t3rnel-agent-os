@@ -19,6 +19,13 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
+/// The only signature algorithm in use.
+pub const ALG_ED25519: &str = "ed25519";
+
+fn ed25519() -> String {
+    ALG_ED25519.to_string()
+}
+
 /// A signed manifest envelope containing the original manifest text,
 /// its content hash, the Ed25519 signature, and the signer's public key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +40,10 @@ pub struct SignedManifest {
     pub signer_public_key: Vec<u8>,
     /// Human-readable identifier for the signer (e.g. email or key ID).
     pub signer_id: String,
+    /// Signature algorithm. Envelopes written before this field are Ed25519; a post-quantum scheme
+    /// takes its own value here, so adding one does not break them.
+    #[serde(default = "ed25519")]
+    pub alg: String,
 }
 
 /// Computes the hex-encoded SHA-512 hash of a manifest string.
@@ -63,6 +74,7 @@ impl SignedManifest {
             signature: signature.to_bytes().to_vec(),
             signer_public_key: verifying_key.to_bytes().to_vec(),
             signer_id: signer_id.into(),
+            alg: ed25519(),
         }
     }
 
@@ -74,6 +86,10 @@ impl SignedManifest {
     ///
     /// Returns `Ok(())` on success, or `Err(description)` on failure.
     pub fn verify(&self) -> Result<(), String> {
+        if self.alg != ALG_ED25519 {
+            return Err(format!("unsupported signature algorithm: {}", self.alg));
+        }
+
         // Re-compute the hash and compare.
         let recomputed = sha512_manifest(&self.manifest);
         if recomputed != self.content_sha512 {
@@ -144,6 +160,19 @@ network = false
         let result = signed.verify();
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("content hash mismatch"));
+    }
+
+    #[test]
+    fn an_envelope_names_its_algorithm_and_older_ones_still_verify() {
+        let key = SigningKey::generate(&mut OsRng);
+        let mut signed = SignedManifest::sign("[agent]\nname = \"a\"\n", &key, "signer");
+        let mut old = serde_json::to_value(&signed).unwrap();
+        assert_eq!(old.as_object_mut().unwrap().remove("alg").unwrap(), ALG_ED25519);
+        let old: SignedManifest = serde_json::from_value(old).unwrap();
+        assert!(old.verify().is_ok());
+
+        signed.alg = "ml-dsa-65".to_string();
+        assert!(signed.verify().unwrap_err().contains("unsupported"));
     }
 
     #[test]
