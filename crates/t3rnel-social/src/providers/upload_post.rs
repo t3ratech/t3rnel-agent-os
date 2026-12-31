@@ -73,7 +73,7 @@ impl UploadPostProvider {
         }
         let response = self
             .client
-            .post(format!("{BASE}{path}"))
+            .post(format!("{}{path}", Self::base(credential)))
             .header(
                 reqwest::header::AUTHORIZATION,
                 format!("Apikey {}", credential.secret.as_str()),
@@ -93,6 +93,11 @@ impl UploadPostProvider {
             )));
         }
         Ok(body)
+    }
+
+    /// The API address: the credential's `base_url` when set, else Upload-Post's.
+    fn base(credential: &Credential) -> &str {
+        credential.field("base_url").unwrap_or(BASE)
     }
 
     /// Resolve `user` — the Upload-Post profile name the post goes out as.
@@ -174,7 +179,7 @@ impl UploadPostProvider {
     ) -> SocialResult<Value> {
         let mut req = self
             .client
-            .request(method, format!("{BASE}{path}"))
+            .request(method, format!("{}{path}", Self::base(credential)))
             .header(
                 reqwest::header::AUTHORIZATION,
                 format!("Apikey {}", credential.secret.as_str()),
@@ -215,7 +220,7 @@ impl SocialProvider for UploadPostProvider {
     }
 
     fn credential_fields(&self) -> &'static [&'static str] {
-        &["user"]
+        &["user", "base_url"]
     }
 
     async fn publish(
@@ -302,7 +307,7 @@ impl SocialProvider for UploadPostProvider {
         // /api/status — try the documented status route.
         let response = self
             .client
-            .get(format!("{BASE}/upload_status/{request_id}"))
+            .get(format!("{}/upload_status/{request_id}", Self::base(credential)))
             .header(
                 reqwest::header::AUTHORIZATION,
                 format!("Apikey {}", credential.secret.as_str()),
@@ -472,16 +477,90 @@ impl SocialProvider for UploadPostProvider {
 
     async fn act(
         &self,
-        _account: &SocialAccount,
-        _credential: &Credential,
+        account: &SocialAccount,
+        credential: &Credential,
         kind: ActKind,
-        _payload: Value,
+        payload: Value,
     ) -> SocialResult<Value> {
         match kind {
-            ActKind::Reconcile => Ok(json!({"note": "upload-post reconcile not implemented"})),
+            // One status check of the upload, by the request id the publish
+            // was accepted with.
+            ActKind::Reconcile => {
+                let request_id = payload
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| SocialError::InvalidConfig("request_id required".into()))?;
+                let pending = json!({ "request_id": request_id });
+                Ok(match self.check_progress(account, credential, pending).await? {
+                    PendingProgress::Completed(done) => json!({
+                        "request_id": request_id,
+                        "live": true,
+                        "platform_url": done.platform_url,
+                    }),
+                    _ => json!({ "request_id": request_id, "live": false }),
+                })
+            }
             _ => Err(SocialError::InvalidConfig(format!(
                 "upload-post does not implement {kind:?}"
             ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answer one request with `body`; returns the base URL and the request seen.
+    async fn answer_once(body: Value) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request[..n]).to_string()
+        });
+        (base, server)
+    }
+
+    fn account() -> SocialAccount {
+        serde_json::from_value(json!({"id": "x_one", "platform": "x", "credential_ref": "K"}))
+            .expect("account")
+    }
+
+    #[tokio::test]
+    async fn reconcile_reads_the_upload_status_and_says_whether_the_post_is_live() {
+        for (state, live) in [("completed", true), ("processing", false)] {
+            let (base, server) =
+                answer_once(json!({"status": state, "url": "https://x.example/1"})).await;
+            let credential = Credential::new("k").with_field("base_url", base);
+            let out = UploadPostProvider::new()
+                .act(&account(), &credential, ActKind::Reconcile, json!({"request_id": "r1"}))
+                .await
+                .unwrap();
+            assert_eq!(out["live"], live, "{state}");
+            assert!(server.await.unwrap().starts_with("GET /upload_status/r1 "));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_act_it_cannot_do_is_refused_by_name() {
+        let credential = Credential::new("k");
+        let provider = UploadPostProvider::new();
+        for (kind, payload, says) in [
+            (ActKind::Reply, json!({}), "does not implement Reply"),
+            (ActKind::Reconcile, json!({}), "request_id required"),
+        ] {
+            let err = provider.act(&account(), &credential, kind, payload).await.unwrap_err();
+            assert!(err.to_string().contains(says), "{err}");
         }
     }
 }

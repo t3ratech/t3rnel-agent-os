@@ -99,7 +99,7 @@ pub enum Op {
 /// word that starts with it. `total` is handled separately: it is the weakest
 /// cue ("how much total force" asks for a product as readily as a sum).
 const STEMS: [(Op, &[&str]); 4] = [
-    (Op::Mul, &["multipl", "product", "twice", "triple"]),
+    (Op::Mul, &["multipl", "product", "twice", "triple", "impuls"]),
     (Op::Div, &["divid", "split", "quotient", "ratio", "share"]),
     (
         Op::Sub,
@@ -448,9 +448,9 @@ pub fn operation_in(text: &str) -> Option<Op> {
     operation_basis(text).0
 }
 
-/// True when the only evidence for the operation is the word "total", the weakest cue:
-/// "how much total force" asks for a product as readily as a sum. Moltbook refused sums
-/// on this wording, so the rules are not trusted over the models there.
+/// True when the evidence for the operation is weak, so the rules are not trusted over the
+/// models: only the word "total" ("how much total force" asks for a product as readily as a
+/// sum, and Moltbook refused sums on it), or "product" of two forces.
 pub fn rests_on_total(text: &str) -> bool {
     solve(text).is_some() && operation_basis(text).1
 }
@@ -522,10 +522,17 @@ fn operation_basis(text: &str) -> (Option<Op>, bool) {
         let op = if weak.len() == 1 { Some(weak[0]) } else { None };
         return (op, false);
     }
+    // "Each lobster has thirty two, two lobsters push together" is a product.
+    if word_op == Some(Op::Add) && words.iter().any(|w| w == "each") {
+        word_op = Some(Op::Mul);
+    }
     if word_op.is_none() && says_total {
         (Some(Op::Add), true)
     } else {
-        (word_op, false)
+        // "The product" of two forces has been graded as their sum: weak, for the models to decide.
+        let letters: String = collapse(&text.to_lowercase().chars().filter(|c| c.is_ascii_lowercase()).collect::<String>());
+        let two_forces = word_op == Some(Op::Mul) && letters.matches("tons").count() > 1;
+        (word_op, two_forces)
     }
 }
 
@@ -854,6 +861,27 @@ mod tests {
             differ.len(),
             differ.first()
         );
+    }
+
+    /// Every distinct puzzle Moltbook had accepted an answer for by 31 Dec
+    /// 2026. Where the rules speak with confidence (not on the weak "total"
+    /// cue, where the models decide) they must give that accepted answer.
+    #[test]
+    fn confident_rules_agree_with_every_answer_moltbook_accepted() {
+        let accepted = include_str!("../../tests/fixtures/solver_accepted.tsv");
+        let (mut seen, mut wrong) = (0, Vec::new());
+        for line in accepted.lines() {
+            let (text, want) = line.rsplit_once('\t').expect("tsv");
+            seen += 1;
+            match solve(text).map(format_answer) {
+                Some(got) if got != want && !rests_on_total(text) => {
+                    wrong.push(format!("want {want} got {got}: {text}"));
+                }
+                _ => {}
+            }
+        }
+        assert!(seen >= 40, "fixture too small: {seen}");
+        assert!(wrong.is_empty(), "{} of {seen}: {wrong:#?}", wrong.len());
     }
 
     /// Puzzles Moltbook sent between 8 and 25 Dec 2026 that the rules misread:

@@ -151,11 +151,15 @@ impl ZernioProvider {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64)
                     .map_err(|e| SocialError::InvalidMedia(format!("bad base64 media: {e}")))?;
-                (
-                    bytes,
-                    format!("media-{}.bin", uuid::Uuid::new_v4()),
-                    item.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
-                )
+                let mime = item.mime.clone().unwrap_or_else(|| "application/octet-stream".into());
+                // Platforms tell a picture from a video by the name in the link too.
+                let extension = match mime.as_str() {
+                    "image/jpeg" => "jpg",
+                    "image/png" => "png",
+                    "video/mp4" => "mp4",
+                    _ => "bin",
+                };
+                (bytes, format!("media-{}.{extension}", uuid::Uuid::new_v4()), mime)
             }
             MediaSource::Path { path } => {
                 let bytes = tokio::fs::read(path).await.map_err(|e| {
@@ -908,6 +912,30 @@ mod tests {
         assert!(seen[1].starts_with("PUT /storage/v.mp4 "), "{}", seen[1]);
         assert!(seen[1].ends_with("the video bytes"), "{}", seen[1]);
         assert!(!seen[1].contains("secret-key"), "the API key must not go to storage");
+    }
+
+    /// A picture handed over as bytes (the Instagram card) is stored under a
+    /// name that says it is a JPEG.
+    #[tokio::test]
+    async fn picture_bytes_are_uploaded_as_a_jpeg() {
+        let (base, server) = stub_server(2, |server_base, _| {
+            json!({
+                "uploadUrl": format!("{server_base}/storage/card.jpg"),
+                "publicUrl": "https://media.example.com/card.jpg",
+            })
+        })
+        .await;
+        let mut credential = Credential::new("secret-key");
+        credential.fields.push(("base_url".into(), base));
+        let item = MediaItem {
+            source: MediaSource::Bytes { data: "/9j/2Q==".into() },
+            mime: Some("image/jpeg".into()),
+            alt_text: None,
+        };
+        let entry = ZernioProvider::new().media_entry(&credential, &item).await.unwrap();
+        assert_eq!(entry, json!({"type": "image", "url": "https://media.example.com/card.jpg"}));
+        let seen = server.await.unwrap();
+        assert!(seen[0].contains(".jpg\"") && seen[0].contains("\"contentType\":\"image/jpeg\""), "{}", seen[0]);
     }
 
     #[test]
