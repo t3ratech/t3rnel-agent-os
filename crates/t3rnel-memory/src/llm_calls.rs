@@ -548,7 +548,7 @@ fn roll_up(conn: &Mutex<Connection>, now: DateTime<Utc>) -> T3rnelResult<usize> 
 }
 
 /// One fixed width, so that text order is time order.
-fn timestamp(moment: DateTime<Utc>) -> String {
+pub(crate) fn timestamp(moment: DateTime<Utc>) -> String {
     moment.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -556,12 +556,12 @@ fn number(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
     Ok(row.get::<_, Option<i64>>(column)?.map(|n| n as u64))
 }
 
-fn lock(conn: &Mutex<Connection>) -> T3rnelResult<MutexGuard<'_, Connection>> {
+pub(crate) fn lock(conn: &Mutex<Connection>) -> T3rnelResult<MutexGuard<'_, Connection>> {
     conn.lock()
         .map_err(|e| T3rnelError::Internal(e.to_string()))
 }
 
-fn memory_error(e: rusqlite::Error) -> T3rnelError {
+pub(crate) fn memory_error(e: rusqlite::Error) -> T3rnelError {
     T3rnelError::Memory(e.to_string())
 }
 

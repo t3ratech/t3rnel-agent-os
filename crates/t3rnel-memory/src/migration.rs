@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// Current schema version.
-const SCHEMA_VERSION: u32 = 19;
+const SCHEMA_VERSION: u32 = 20;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -98,6 +98,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 19 {
         migrate_v19(conn)?;
+    }
+
+    if current_version < 20 {
+        migrate_v20(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -690,6 +694,39 @@ fn migrate_v19(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute(
         "INSERT OR IGNORE INTO migrations (version, applied_at, description)
          VALUES (19, datetime('now'), 'Add llm_calls: one row per AI call attempt')",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Settings of AI keys and what real calls showed about them. No key values.
+fn migrate_v20(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS llm_keys (
+            name TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            position INTEGER,
+            account TEXT,
+            tier TEXT NOT NULL DEFAULT 'unknown',
+            reserved_for TEXT NOT NULL DEFAULT '[]',
+            state TEXT NOT NULL DEFAULT 'untested',
+            state_since TEXT,
+            last_ok_at TEXT,
+            salt TEXT NOT NULL,
+            fingerprint TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS llm_key_pauses (
+            key_name TEXT NOT NULL REFERENCES llm_keys(name) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            until TEXT NOT NULL,
+            PRIMARY KEY (key_name, model)
+        );
+        ",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description)
+         VALUES (20, datetime('now'), 'Add llm_keys: settings and state of AI keys')",
         [],
     )?;
     Ok(())

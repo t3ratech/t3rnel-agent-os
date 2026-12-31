@@ -1333,22 +1333,9 @@ impl T3rnelKernel {
                 .chain(workspace_dotenv.as_ref())
             {
                 if let Ok(content) = std::fs::read_to_string(s_path) {
-                    for line in content.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() || trimmed.starts_with('#') {
-                            continue;
-                        }
-                        if let Some((k, v)) = trimmed.split_once('=') {
-                            let key = k.trim();
-                            let mut value = v.trim().to_string();
-                            if (value.starts_with('"') && value.ends_with('"'))
-                                || (value.starts_with('\'') && value.ends_with('\''))
-                            {
-                                value = value[1..value.len() - 1].to_string();
-                            }
-                            if std::env::var(key).is_err() {
-                                std::env::set_var(key, value);
-                            }
+                    for (name, value) in t3rnel_extensions::credentials::parse_dotenv(&content) {
+                        if !name.is_empty() && std::env::var(&name).is_err() {
+                            std::env::set_var(name, value);
                         }
                     }
                 }
@@ -6807,11 +6794,13 @@ impl T3rnelKernel {
     /// providers work immediately without a daemon restart.
     /// Resolve a credential by env var name using the vault → dotenv → env var chain.
     pub fn resolve_credential(&self, key: &str) -> Option<String> {
-        self.credential_resolver
+        let mut resolver = self
+            .credential_resolver
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .resolve(key)
-            .map(|z| z.to_string())
+            .unwrap_or_else(|e| e.into_inner());
+        // A key added or replaced while the daemon runs counts from the next call.
+        resolver.refresh_if_changed();
+        resolver.resolve(key).map(|z| z.to_string())
     }
 
     /// Resolve a credential together with its name, for a [`DriverConfig`]. Both are `None` when it is

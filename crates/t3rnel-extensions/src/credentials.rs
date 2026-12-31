@@ -10,8 +10,12 @@ use crate::vault::CredentialVault;
 use crate::ExtensionResult;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tracing::debug;
+use std::time::SystemTime;
+use tracing::{debug, warn};
 use zeroize::Zeroizing;
+
+/// Size and time of a file when it was last read; `None` when it was not there.
+type FileStamp = Option<(u64, SystemTime)>;
 
 /// Credential resolver — tries multiple sources in priority order.
 pub struct CredentialResolver {
@@ -19,6 +23,9 @@ pub struct CredentialResolver {
     vault: Option<CredentialVault>,
     /// Dotenv entries (loaded from `~/.t3rnel/.env`).
     dotenv: HashMap<String, String>,
+    /// Process environment values that are only copies of a dotenv file's. The file decides
+    /// about them: once a line is removed there, the copy no longer counts.
+    copied_from_files: HashMap<String, String>,
     /// Whether to prompt interactively as a last resort.
     interactive: bool,
     /// On-disk vault location, kept so `refresh` can re-unlock after the
@@ -27,33 +34,41 @@ pub struct CredentialResolver {
     vault_path: Option<PathBuf>,
     /// Dotenv files in priority order, kept for `refresh`.
     dotenv_paths: Vec<PathBuf>,
+    /// The vault and dotenv files as they were when last read.
+    stamps: Vec<FileStamp>,
+}
+
+/// Every credential by name, for finding a provider's numbered keys.
+pub struct NamedValues {
+    /// Entries of the encrypted vault.
+    pub store: HashMap<String, String>,
+    /// Dotenv files and the process environment.
+    pub environment: HashMap<String, String>,
 }
 
 impl CredentialResolver {
     /// Create a resolver with optional vault and dotenv paths.
     /// Multiple dotenv paths are merged; earlier paths take priority.
     pub fn new(vault: Option<CredentialVault>, dotenv_paths: &[&Path]) -> Self {
-        let mut dotenv = HashMap::new();
-        for path in dotenv_paths {
-            if let Ok(entries) = load_dotenv(path) {
-                for (k, v) in entries {
-                    dotenv.entry(k).or_insert(v);
-                }
-            }
-        }
-        Self {
+        let mut resolver = Self {
             vault,
-            dotenv,
+            dotenv: HashMap::new(),
+            copied_from_files: HashMap::new(),
             interactive: false,
             vault_path: None,
             dotenv_paths: dotenv_paths.iter().map(|p| p.to_path_buf()).collect(),
-        }
+            stamps: Vec::new(),
+        };
+        resolver.stamps = resolver.current_stamps();
+        resolver.read_dotenv_files();
+        resolver
     }
 
     /// Record the vault file location so `refresh` can re-unlock it.
     /// Call after `new` — the vault itself is already unlocked there.
     pub fn track_vault_path(&mut self, vault_path: PathBuf) {
         self.vault_path = Some(vault_path);
+        self.stamps = self.current_stamps();
     }
 
     /// Re-read the vault and dotenv files from disk. Needed on hot-reload
@@ -62,6 +77,8 @@ impl CredentialResolver {
     /// invisible until this runs. A missing/unlockable vault keeps the
     /// previous one rather than dropping credentials.
     pub fn refresh(&mut self) {
+        // Taken first: a file that changes while it is read is read again next time.
+        self.stamps = self.current_stamps();
         if let Some(ref vp) = self.vault_path {
             if vp.exists() {
                 let mut v = CredentialVault::new(vp.clone());
@@ -70,15 +87,71 @@ impl CredentialResolver {
                 }
             }
         }
+        self.read_dotenv_files();
+    }
+
+    /// [`Self::refresh`], but only when one of the files changed. Returns whether it did. Costs one
+    /// file lookup per file, so it can run before every AI call.
+    pub fn refresh_if_changed(&mut self) -> bool {
+        let changed = self.stamps != self.current_stamps();
+        if changed {
+            self.refresh();
+        }
+        changed
+    }
+
+    fn current_stamps(&self) -> Vec<FileStamp> {
+        self.vault_path
+            .iter()
+            .chain(&self.dotenv_paths)
+            .map(|path| {
+                let file = std::fs::metadata(path).ok()?;
+                Some((file.len(), file.modified().ok()?))
+            })
+            .collect()
+    }
+
+    /// Files that cannot be read leave the previous entries in place.
+    fn read_dotenv_files(&mut self) {
         let mut dotenv = HashMap::new();
         for path in &self.dotenv_paths {
-            if let Ok(entries) = load_dotenv(path) {
-                for (k, v) in entries {
-                    dotenv.entry(k).or_insert(v);
+            match load_dotenv(path) {
+                Ok(entries) => {
+                    for (k, v) in entries {
+                        dotenv.entry(k).or_insert(v);
+                    }
+                }
+                Err(e) => {
+                    warn!(path = %path.display(), error = %e, "Could not read credentials file");
+                    return;
                 }
             }
         }
+        for (name, value) in &dotenv {
+            if std::env::var(name).is_ok_and(|in_process| in_process == *value) {
+                self.copied_from_files.insert(name.clone(), value.clone());
+            }
+        }
         self.dotenv = dotenv;
+    }
+
+    /// Every credential by name. Unlike [`Self::resolve`] it shows which source each one is from.
+    pub fn named_values(&self) -> NamedValues {
+        let store = self
+            .vault
+            .iter()
+            .filter(|vault| vault.is_unlocked())
+            .flat_map(|vault| {
+                let names = vault.list_keys().into_iter();
+                names.filter_map(|name| Some((name.to_string(), vault.get(name)?.to_string())))
+            })
+            .collect();
+        let mut environment: HashMap<String, String> = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .filter(|(name, value)| !self.is_copy(name, value))
+            .collect();
+        environment.extend(self.dotenv.clone());
+        NamedValues { store, environment }
     }
 
     /// Enable interactive prompting as a last-resort source.
@@ -106,7 +179,7 @@ impl CredentialResolver {
         }
 
         // 3. Environment variable
-        if let Ok(val) = std::env::var(key) {
+        if let Some(val) = self.process_value(key) {
             debug!("Credential '{}' resolved from env var", key);
             return Some(Zeroizing::new(val));
         }
@@ -135,7 +208,19 @@ impl CredentialResolver {
             return true;
         }
         // Check env
-        std::env::var(key).is_ok()
+        self.process_value(key).is_some()
+    }
+
+    /// A value from the process environment, unless it is a copy of a line since removed.
+    fn process_value(&self, key: &str) -> Option<String> {
+        let value = std::env::var(key).ok()?;
+        (!self.is_copy(key, &value)).then_some(value)
+    }
+
+    fn is_copy(&self, name: &str, value: &str) -> bool {
+        self.copied_from_files
+            .get(name)
+            .is_some_and(|copy| copy == value)
     }
 
     /// Resolve all required credentials for an integration.
@@ -189,31 +274,31 @@ impl CredentialResolver {
     }
 }
 
-/// Load a dotenv file into a HashMap.
+/// Load a dotenv file. A file that is not there is empty.
 fn load_dotenv(path: &Path) -> Result<HashMap<String, String>, std::io::Error> {
-    if !path.exists() {
-        return Ok(HashMap::new());
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(parse_dotenv(&content).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e),
     }
-    let content = std::fs::read_to_string(path)?;
-    let mut map = HashMap::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let mut value = value.trim().to_string();
-            // Strip surrounding quotes
-            if (value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\''))
-            {
-                value = value[1..value.len() - 1].to_string();
-            }
-            map.insert(key.to_string(), value);
-        }
-    }
-    Ok(map)
+}
+
+/// Names and values of a dotenv file. Comments, blank lines and lines without `=` are left out;
+/// quotes around a whole value are removed.
+pub fn parse_dotenv(content: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), unquoted(value.trim()).to_string()))
+}
+
+fn unquoted(value: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
 }
 
 /// Prompt the user interactively for a secret value.
@@ -311,5 +396,83 @@ SINGLE_QUOTED='single'
 
         std::env::remove_var("TEST_MULTI_A");
         std::env::remove_var("TEST_MULTI_B");
+    }
+
+    #[test]
+    fn a_lone_quote_is_a_value_and_not_a_crash() {
+        let entries: HashMap<_, _> = parse_dotenv("A=\"\nB='\nC=\"\"\nD='x\"\n").collect();
+        assert_eq!(entries["A"], "\"");
+        assert_eq!(entries["B"], "'");
+        assert_eq!(entries["C"], "");
+        assert_eq!(entries["D"], "'x\"");
+    }
+
+    #[test]
+    fn a_key_added_to_a_file_is_found_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let mut resolver = CredentialResolver::new(None, &[&path]);
+        assert!(!resolver.refresh_if_changed());
+
+        std::fs::write(&path, "TEST_ADDED_KEY=one\n").unwrap();
+        assert!(resolver.refresh_if_changed());
+        assert_eq!(resolver.named_values().environment["TEST_ADDED_KEY"], "one");
+        assert!(!resolver.refresh_if_changed(), "nothing changed since");
+
+        std::fs::write(&path, "TEST_ADDED_KEY=one\nTEST_ADDED_KEY_2=two\n").unwrap();
+        assert!(resolver.refresh_if_changed());
+        let found = resolver.named_values().environment;
+        assert_eq!(found["TEST_ADDED_KEY_2"], "two");
+    }
+
+    #[test]
+    fn a_line_removed_from_a_file_is_gone_although_the_process_has_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, "TEST_COPIED_KEY=same\nTEST_OWN_KEY=file\n").unwrap();
+        std::env::set_var("TEST_COPIED_KEY", "same");
+        std::env::set_var("TEST_OWN_KEY", "process");
+        let mut resolver = CredentialResolver::new(None, &[&path]);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(resolver.refresh_if_changed());
+        let found = resolver.named_values().environment;
+        assert!(!found.contains_key("TEST_COPIED_KEY"));
+        assert!(resolver.resolve("TEST_COPIED_KEY").is_none());
+        assert!(!resolver.has_credential("TEST_COPIED_KEY"));
+        assert_eq!(found["TEST_OWN_KEY"], "process", "it was set on its own");
+
+        std::env::set_var("TEST_COPIED_KEY", "replaced");
+        let replaced = resolver.resolve("TEST_COPIED_KEY").unwrap();
+        assert_eq!(replaced.as_str(), "replaced", "a new value is not a copy");
+
+        std::env::remove_var("TEST_COPIED_KEY");
+        std::env::remove_var("TEST_OWN_KEY");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_keeps_the_keys_already_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, "TEST_KEPT_KEY=kept\n").unwrap();
+        let mut resolver = CredentialResolver::new(None, &[&path]);
+
+        // A folder in its place exists but cannot be read as a file.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(resolver.refresh_if_changed());
+        assert_eq!(resolver.resolve("TEST_KEPT_KEY").unwrap().as_str(), "kept");
+    }
+
+    #[test]
+    fn vault_entries_are_named_as_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vault = CredentialVault::new(dir.path().join("vault.enc"));
+        vault.init_with_key(Zeroizing::new([7u8; 32])).unwrap();
+        let value = Zeroizing::new("stored".to_string());
+        vault.set("TEST_STORED_KEY".to_string(), value).unwrap();
+        let found = CredentialResolver::new(Some(vault), &[]).named_values();
+        assert_eq!(found.store["TEST_STORED_KEY"], "stored");
+        assert!(!found.environment.contains_key("TEST_STORED_KEY"));
     }
 }
