@@ -9,6 +9,9 @@ use std::time::Duration;
 
 /// A provider that asks for less than this is waited for. Otherwise the next key is used.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
+/// When the provider does not say how long and no other choice is left, the last one is tried again
+/// after this: such a reply is often about a burst of calls.
+const LAST_CHOICE_WAIT: Duration = Duration::from_secs(1);
 /// How long a key rests when the provider does not say.
 const DEFAULT_PAUSE: Duration = Duration::from_secs(60);
 /// Longest rest that is believed, so that a nonsense reply cannot retire a key.
@@ -337,7 +340,11 @@ impl Plan {
                 (Verdict::Accept, change)
             }
             Reply::RateLimited { retry_after } => {
-                if let Some(wait) = retry_after.filter(|wait| *wait < SHORT_WAIT) {
+                let nothing_else = self.is_last(choice, now).then_some(LAST_CHOICE_WAIT);
+                let short = retry_after
+                    .or(nothing_else)
+                    .filter(|wait| *wait < SHORT_WAIT);
+                if let Some(wait) = short {
                     if !self.waited {
                         self.waited = true;
                         self.wait = Some(wait);
@@ -442,6 +449,20 @@ impl Plan {
         }
         key.resting_until(&self.routes[choice.route].model, now)
             .map(|until| Reason::OutOfQuota { until })
+    }
+
+    /// Whether nothing usable would be left once this choice rests.
+    fn is_last(&self, choice: Choice, now: DateTime<Utc>) -> bool {
+        let route = &self.routes[choice.route];
+        let name = self.key(choice).map(|key| &key.name);
+        self.waiting.iter().all(|&other| {
+            let next = &self.routes[other.route];
+            let rests_too = name.is_some()
+                && next.provider == route.provider
+                && self.key(other).map(|key| &key.name) == name
+                && !(route.limits_per_model && next.model != route.model);
+            rests_too || self.unusable(other, now).is_some()
+        })
     }
 
     fn candidate(&self, choice: Choice) -> Candidate {
@@ -579,7 +600,11 @@ mod tests {
     }
 
     const OK: Reply<'static> = Reply::Answered { served_model: None };
-    const LIMITED: Reply<'static> = Reply::RateLimited { retry_after: None };
+    const LIMITED: Reply<'static> = Reply::RateLimited {
+        retry_after: Some(Duration::from_secs(60)),
+    };
+    /// The provider does not say how long.
+    const LIMITED_SOMEHOW: Reply<'static> = Reply::RateLimited { retry_after: None };
 
     fn limited_for(seconds: u64) -> Reply<'static> {
         Reply::RateLimited {
@@ -665,6 +690,45 @@ mod tests {
         let mut plan = Plan::new(&caller(SwitchMode::AnyModel), routes);
         let (sent, _) = play(&mut plan, &[limited_for(5), OK]);
         assert_eq!(sent, ["A/big", "B/big"], "five seconds is not short");
+    }
+
+    #[test]
+    fn the_last_usable_key_is_tried_once_more_when_no_time_is_given() {
+        let any = caller(SwitchMode::AnyModel);
+        let mut dead = free("B");
+        dead.state = KeyState::Rejected;
+        let mut resting = free("C");
+        resting.pauses.push(Pause {
+            model: None,
+            until: now() + TimeDelta::hours(1),
+        });
+        let routes = vec![
+            route("acme", "big", vec![free("A"), dead, resting]),
+            route("acme", "small", vec![free("A")]),
+        ];
+        let mut plan = Plan::new(&any, routes.clone());
+        assert!(matches!(plan.next(now()), Next::Send(_)));
+        let again = plan.report(LIMITED_SOMEHOW, now());
+        assert_eq!(
+            again,
+            (Verdict::Continue, None),
+            "the key does not rest yet"
+        );
+        assert_eq!(plan.next(now()), Next::Wait(LAST_CHOICE_WAIT));
+        let (sent, changes) = play(&mut plan, &[LIMITED_SOMEHOW]);
+        assert_eq!((sent[0].as_str(), changes.len()), ("A/big", 1));
+        let rested = now() + TimeDelta::from_std(DEFAULT_PAUSE).unwrap();
+        assert_eq!(gave_up(&mut plan).retry_at, Some(rested));
+
+        // With another key, or a quota per model, the next choice is used at once.
+        let mut second_key = routes.clone();
+        second_key[0].keys = Some(vec![free("A"), free("D")]);
+        let (sent, _) = play(&mut Plan::new(&any, second_key), &[LIMITED_SOMEHOW, OK]);
+        assert_eq!(sent, ["A/big", "D/big"]);
+        let mut per_model = routes;
+        per_model.iter_mut().for_each(|r| r.limits_per_model = true);
+        let (sent, _) = play(&mut Plan::new(&any, per_model), &[LIMITED_SOMEHOW, OK]);
+        assert_eq!(sent, ["A/big", "A/small"]);
     }
 
     #[test]

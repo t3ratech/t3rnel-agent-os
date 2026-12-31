@@ -733,22 +733,19 @@ impl LlmDriver for BedrockDriver {
             let status = resp.status().as_u16();
             request.call.replied(status);
 
-            if status == 429 || status == 503 {
+            if status == 429 {
+                    return Err(super::refusal::rate_limited(resp).await);
+            }
+            if status == 503 {
                 if attempt < max_retries {
                     let retry_ms =
                         crate::retry::compute_backoff(&crate::retry::llm_retry_config(), attempt);
-                    tracing::warn!(status, retry_ms, attempt, "Bedrock rate limited, retrying");
+                    tracing::warn!(status, retry_ms, attempt, "Bedrock overloaded, retrying");
                     tokio::time::sleep(std::time::Duration::from_millis(retry_ms)).await;
                     continue;
                 }
-                return Err(if status == 429 {
-                    LlmError::RateLimited {
-                        retry_after_ms: 5000,
-                    }
-                } else {
-                    LlmError::Overloaded {
-                        retry_after_ms: 5000,
-                    }
+                return Err(LlmError::Overloaded {
+                    retry_after_ms: 5000,
                 });
             }
 

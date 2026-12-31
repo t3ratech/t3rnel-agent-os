@@ -21,8 +21,9 @@ use t3rnel_runtime::agent_loop::{
 };
 use t3rnel_runtime::audit::AuditLog;
 use t3rnel_runtime::call_record::CallScope;
-use t3rnel_runtime::drivers;
+use t3rnel_runtime::drivers::{self, pooled::create_pooled_driver};
 use t3rnel_runtime::kernel_handle::{self, KernelHandle};
+use t3rnel_runtime::key_pool::KeyPool;
 use t3rnel_runtime::llm_driver::{
     CompletionRequest, CompletionResponse, DriverConfig, LlmDriver, LlmError, StreamEvent,
 };
@@ -198,7 +199,10 @@ pub struct T3rnelKernel {
     /// Hand registry — curated autonomous capability packages.
     pub hand_registry: t3rnel_hands::registry::HandRegistry,
     /// Credential resolver — vault → dotenv → env var priority chain.
-    pub credential_resolver: std::sync::Mutex<t3rnel_extensions::credentials::CredentialResolver>,
+    pub credential_resolver:
+        Arc<std::sync::Mutex<t3rnel_extensions::credentials::CredentialResolver>>,
+    /// The user's AI keys, shared by every driver.
+    pub key_pool: Arc<KeyPool>,
     /// Extension/integration registry (bundled MCP templates + install state).
     pub extension_registry: std::sync::RwLock<t3rnel_extensions::registry::IntegrationRegistry>,
     /// Integration health monitor.
@@ -1350,7 +1354,17 @@ impl T3rnelKernel {
             let mut resolver =
                 t3rnel_extensions::credentials::CredentialResolver::new(vault, &env_files);
             resolver.track_vault_path(vault_path);
-            resolver
+            Arc::new(std::sync::Mutex::new(resolver))
+        };
+        let key_pool = Arc::new(KeyPool::new(
+            Arc::clone(&credential_resolver),
+            memory.llm_keys(),
+        ));
+        let resolve = |name: &str| {
+            let resolver = credential_resolver
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            resolver.resolve(name).map(|value| value.to_string())
         };
 
         // Create LLM driver.
@@ -1361,9 +1375,7 @@ impl T3rnelKernel {
             } else {
                 config.resolve_api_key_env(&config.default_model.provider)
             };
-        let default_api_key = credential_resolver
-            .resolve(&default_key_env)
-            .map(|z: zeroize::Zeroizing<String>| z.to_string());
+        let default_api_key = resolve(&default_key_env);
         let default_provider = config.default_model.provider.clone();
         let default_base_url = config.default_model.base_url.clone().or_else(|| {
             config
@@ -1373,7 +1385,7 @@ impl T3rnelKernel {
         });
         let driver_config = DriverConfig {
             provider: default_provider.clone(),
-            key_name: default_api_key.as_ref().map(|_| default_key_env),
+            key_name: default_api_key.as_ref().map(|_| default_key_env.clone()),
             api_key: default_api_key,
             base_url: normalize_provider_base_url(&default_provider, default_base_url),
             skip_permissions: true,
@@ -1381,7 +1393,7 @@ impl T3rnelKernel {
         };
         // Primary driver failure is non-fatal: the dashboard should remain accessible
         // even if the LLM provider is misconfigured. Users can fix config via dashboard.
-        let primary_result = drivers::create_driver(&driver_config);
+        let primary_result = create_pooled_driver(&driver_config, &default_key_env, &key_pool);
         let mut driver_chain: Vec<Arc<dyn LlmDriver>> = Vec::new();
 
         match &primary_result {
@@ -1397,9 +1409,7 @@ impl T3rnelKernel {
                     let auto_config = DriverConfig {
                         provider: provider.to_string(),
                         key_name: Some(env_var.to_string()),
-                        api_key: credential_resolver
-                            .resolve(env_var)
-                            .map(|z: zeroize::Zeroizing<String>| z.to_string()),
+                        api_key: resolve(env_var),
                         base_url: normalize_provider_base_url(
                             provider,
                             config.provider_urls.get(provider).cloned(),
@@ -1409,7 +1419,7 @@ impl T3rnelKernel {
                         // is replacing the *provider*, not the timeout policy.
                         subprocess_timeout_secs: config.default_model.subprocess_timeout_secs,
                     };
-                    match drivers::create_driver(&auto_config) {
+                    match create_pooled_driver(&auto_config, env_var, &key_pool) {
                         Ok(d) => {
                             info!(
                                 provider = %provider,
@@ -1450,12 +1460,10 @@ impl T3rnelKernel {
                     } else {
                         config.resolve_api_key_env(&fb.provider)
                     };
-                let fb_api_key = credential_resolver
-                    .resolve(&fb_key_env)
-                    .map(|z: zeroize::Zeroizing<String>| z.to_string());
+                let fb_api_key = resolve(&fb_key_env);
                 let fb_config = DriverConfig {
                     provider: fb.provider.clone(),
-                    key_name: fb_api_key.as_ref().map(|_| fb_key_env),
+                    key_name: fb_api_key.as_ref().map(|_| fb_key_env.clone()),
                     api_key: fb_api_key,
                     base_url: normalize_provider_base_url(
                         &fb.provider,
@@ -1466,7 +1474,7 @@ impl T3rnelKernel {
                     skip_permissions: true,
                     subprocess_timeout_secs: fb.subprocess_timeout_secs,
                 };
-                match drivers::create_driver(&fb_config) {
+                match create_pooled_driver(&fb_config, &fb_key_env, &key_pool) {
                     Ok(d) => {
                         info!(
                             provider = %fb.provider,
@@ -1987,7 +1995,8 @@ impl T3rnelKernel {
             pairing,
             embedding_driver,
             hand_registry,
-            credential_resolver: std::sync::Mutex::new(credential_resolver),
+            credential_resolver,
+            key_pool,
             extension_registry: std::sync::RwLock::new(extension_registry),
             extension_health,
             effective_mcp_servers: std::sync::RwLock::new(all_mcp_servers),
@@ -7118,7 +7127,7 @@ impl T3rnelKernel {
         routes
     }
 
-    fn lookup_provider_url(&self, provider: &str) -> Option<String> {
+    pub(crate) fn lookup_provider_url(&self, provider: &str) -> Option<String> {
         // 1. Boot-time config (from config.toml [provider_urls])
         if let Some(url) = self.config.provider_urls.get(provider) {
             return Some(url.clone());
@@ -7225,7 +7234,7 @@ impl T3rnelKernel {
                 subprocess_timeout_secs: primary_timeout,
             };
 
-            match drivers::create_driver(&driver_config) {
+            match create_pooled_driver(&driver_config, &key_env, &self.key_pool) {
                 Ok(d) => d,
                 Err(e) => {
                     // If fresh driver creation fails (e.g. key not yet set for this
@@ -7318,7 +7327,7 @@ impl T3rnelKernel {
                         None
                     },
                 };
-                match drivers::create_driver(&config) {
+                match create_pooled_driver(&config, &fb_key_env, &self.key_pool) {
                     Ok(d) => chain.push(FallbackEntry::new(
                         d,
                         fb_provider.clone(),
@@ -7357,7 +7366,7 @@ impl T3rnelKernel {
                         skip_permissions: true,
                         subprocess_timeout_secs: None,
                     };
-                    match drivers::create_driver(&cfg) {
+                    match create_pooled_driver(&cfg, &env_var, &self.key_pool) {
                         Ok(d) => chain.push(FallbackEntry::new(
                             d,
                             fb.provider.clone(),
@@ -7401,7 +7410,7 @@ impl T3rnelKernel {
                     skip_permissions: true,
                     subprocess_timeout_secs: fb.subprocess_timeout_secs,
                 };
-                match drivers::create_driver(&fb_config) {
+                match create_pooled_driver(&fb_config, &fb_key_env, &self.key_pool) {
                     Ok(d) => {
                         chain.push(FallbackEntry::new(
                             d,

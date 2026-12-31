@@ -22,11 +22,11 @@ pub enum LlmError {
         /// Error message from the API.
         message: String,
     },
-    /// Rate limited — should retry after delay.
-    #[error("Rate limited, retry after {retry_after_ms}ms")]
+    /// Rate limited or out of quota.
+    #[error("Rate limited{}", .retry_after_ms.map(|ms| format!(", retry after {ms}ms")).unwrap_or_default())]
     RateLimited {
-        /// How long to wait before retrying.
-        retry_after_ms: u64,
+        /// How long the provider asked to wait. `None` when it did not say.
+        retry_after_ms: Option<u64>,
     },
     /// Response parsing failed.
     #[error("Parse error: {0}")]
@@ -46,6 +46,13 @@ pub enum LlmError {
     /// Model not found.
     #[error("Model not found: {0}")]
     ModelNotFound(String),
+    /// Every key for the provider is out of quota, refused, off or reserved. Names the keys.
+    #[error("{message}")]
+    NoKeyAvailable {
+        message: String,
+        /// Until the first of them can be used again. `None` when waiting does not help.
+        retry_after_ms: Option<u64>,
+    },
     /// Circuit breaker is open — too many consecutive failures.
     #[error("Circuit breaker open for {provider}/{model}, retry after {retry_after_ms}ms")]
     CircuitOpen {

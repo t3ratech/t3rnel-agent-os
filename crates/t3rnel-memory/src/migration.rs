@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// Current schema version.
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -102,6 +102,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 20 {
         migrate_v20(conn)?;
+    }
+
+    if current_version < 21 {
+        migrate_v21(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -732,6 +736,40 @@ fn migrate_v20(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// Version 21: what was learned about a key belongs to the provider that showed it, because one key
+/// name can serve several. Nothing wrote to these tables before, so there is nothing to carry over.
+fn migrate_v21(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        ALTER TABLE llm_keys DROP COLUMN state;
+        ALTER TABLE llm_keys DROP COLUMN state_since;
+        ALTER TABLE llm_keys DROP COLUMN last_ok_at;
+        CREATE TABLE llm_key_states (
+            key_name TEXT NOT NULL REFERENCES llm_keys(name) ON DELETE CASCADE,
+            provider TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'untested',
+            state_since TEXT NOT NULL,
+            last_ok_at TEXT,
+            PRIMARY KEY (key_name, provider)
+        );
+        DROP TABLE llm_key_pauses;
+        CREATE TABLE llm_key_pauses (
+            key_name TEXT NOT NULL REFERENCES llm_keys(name) ON DELETE CASCADE,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            until TEXT NOT NULL,
+            PRIMARY KEY (key_name, provider, model)
+        );
+        ",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description)
+         VALUES (21, datetime('now'), 'Keep the state of AI keys per provider')",
+        [],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,7 +823,14 @@ mod tests {
              );",
         )
         .unwrap();
-        let fields = ["0", "2026-12-01T00:00:00Z", "fixture", "ToolInvoke", "detail", "ok"];
+        let fields = [
+            "0",
+            "2026-12-01T00:00:00Z",
+            "fixture",
+            "ToolInvoke",
+            "detail",
+            "ok",
+        ];
         let mut old = Sha256::new();
         for field in fields {
             old.update(field.as_bytes());
@@ -801,9 +846,11 @@ mod tests {
         run_migrations(&conn).unwrap();
 
         let (prev_hash, hash): (String, String) = conn
-            .query_row("SELECT prev_hash, hash FROM audit_entries WHERE seq = 0", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                "SELECT prev_hash, hash FROM audit_entries WHERE seq = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .unwrap();
         assert_eq!(prev_hash, "0".repeat(128));
         assert_eq!(hash.len(), 128);

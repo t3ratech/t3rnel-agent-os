@@ -92,6 +92,11 @@ fn value_of<'a>(values: &'a HashMap<String, String>, name: &str) -> Option<&'a s
         .filter(|value| !value.is_empty())
 }
 
+/// Whether a name is that of one of a provider's keys, set or not.
+pub fn is_key_name(base: &str, name: &str) -> bool {
+    key_number(base, name).is_some()
+}
+
 /// 1 for the base name, n for `<base>_<n>`, `None` for anything else.
 fn key_number(base: &str, name: &str) -> Option<u64> {
     let rest = name.strip_prefix(base)?;

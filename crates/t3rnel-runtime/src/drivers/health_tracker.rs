@@ -496,7 +496,7 @@ mod tests {
     async fn test_record_failure_updates_metrics() {
         let tracker = InMemoryHealthTracker::new(100);
         let error = LlmError::RateLimited {
-            retry_after_ms: 60000,
+            retry_after_ms: Some(60000),
         };
         tracker
             .record_failure("nvidia", "deepseek/v4", &error)
@@ -540,7 +540,7 @@ mod tests {
     async fn test_circuit_state_transitions() {
         let tracker = InMemoryHealthTracker::new(100);
         let error = LlmError::RateLimited {
-            retry_after_ms: 60000,
+            retry_after_ms: Some(60000),
         };
 
         // 3 failures -> HalfOpen

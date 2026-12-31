@@ -136,6 +136,22 @@ const FORBIDDEN_NON_AUTH_PATTERNS: &[&str] = &[
     "model", // model-level 403 (e.g., "model access forbidden")
 ];
 
+/// A key or its account that the provider closed.
+const CLOSED_KEY_PATTERNS: &[&str] = &[
+    "has been suspended",
+    "reported as leaked",
+    "has been deactivated",
+    "organization has been disabled",
+    "invalid authentication",
+];
+
+/// Whether an error says that the key itself is refused, and not that one model is off limits to it.
+pub fn names_a_refused_key(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    matches_any(&lower, CLOSED_KEY_PATTERNS)
+        || (matches_any(&lower, AUTH_PATTERNS) && !lower.contains("model"))
+}
+
 /// Rate-limit patterns.
 const RATE_LIMIT_PATTERNS: &[&str] = &[
     "rate limit",

@@ -8,6 +8,7 @@ description = "Core kernel for the T3rnel Agent OS"
 [dependencies]
 t3rnel-types = { path = "../t3rnel-types" }
 t3rnel-memory = { path = "../t3rnel-memory" }
+t3rnel-router = { path = "../t3rnel-router" }
 t3rnel-runtime = { path = "../t3rnel-runtime" }
 t3rnel-skills = { path = "../t3rnel-skills" }
 t3rnel-hands = { path = "../t3rnel-hands" }

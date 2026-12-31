@@ -37,6 +37,7 @@ catalogue are pooled.
 `untested`, `working`, `quota_used` (with `resets_at`), `rejected`, `off`. States come from real calls and survive a restart.
 A key unused for 24 hours gets one smallest-possible test call. A rejected key is not retried until its value changes or
 the user asks.
+Several providers can share a key name. A state belongs to the provider that caused it, never to the others.
 
 ### Routing
 
@@ -46,6 +47,8 @@ the user asks.
 4. Invalid request: fail at once. Do not try other keys.
 5. No key left: follow the caller's switch mode.
 6. Nothing left: the error names each key tried and the earliest reset.
+
+One router carries every request. There is no second retry or backup mechanism above or below it.
 
 | Switch mode | Meaning |
 |---|---|

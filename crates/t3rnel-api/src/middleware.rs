@@ -54,6 +54,8 @@ pub struct AuthState {
     /// Set from `T3RNEL_ALLOW_NO_AUTH=1` to permit running without an api_key
     /// on a non-loopback bind. Off by default so empty keys fail closed.
     pub allow_no_auth: bool,
+    /// See `KernelConfig::trusted_hosts`.
+    pub trusted_hosts: Vec<String>,
 }
 
 /// Bearer token authentication middleware.
@@ -84,10 +86,13 @@ pub async fn auth(
         .map(|ci| ci.0.ip().is_loopback())
         .unwrap_or(false); // SECURITY: default-deny; unknown origin is NOT loopback
 
-    // Shutdown is loopback-only (CLI on same machine). Skip token auth only
-    // when the request is from loopback.
+    // The CLI on this machine may stop the daemon without the key. A web page or a proxy also arrives
+    // from loopback, so the request must be a direct local one.
     let path = request.uri().path();
-    if path == "/api/shutdown" && is_loopback {
+    if path == "/api/shutdown"
+        && is_loopback
+        && check_direct_local_request(request.headers()).is_ok()
+    {
         return next.run(request).await;
     }
 
@@ -119,7 +124,7 @@ pub async fn auth(
     // the request must also claim to be local. With an api_key configured none
     // of this is needed, because the caller must hold the key.
     if api_key_trimmed.is_empty() && !auth_state.auth_enabled && !auth_state.allow_no_auth {
-        if let Err(reason) = check_direct_local_request(request.headers()) {
+        if let Err(reason) = check_client(request.headers(), &auth_state.trusted_hosts) {
             return forbidden(&auth_state, reason);
         }
     }
@@ -287,6 +292,43 @@ fn is_local_authority(authority: &str) -> bool {
     LOCAL_HOSTS.contains(&host_of_authority(authority).as_str())
 }
 
+/// With no api_key: is this a direct local client, or a device that came in through a trusted host?
+fn check_client(
+    headers: &axum::http::HeaderMap,
+    trusted_hosts: &[String],
+) -> Result<(), &'static str> {
+    let host = headers.get("host").and_then(|host| host.to_str().ok());
+    let host = host.map(host_of_authority).unwrap_or_default();
+    let mut trusted = trusted_hosts.iter().map(|name| host_of_authority(name));
+    if !host.is_empty() && trusted.any(|name| name == host) {
+        return check_trusted_host_request(headers, &host);
+    }
+    check_direct_local_request(headers)
+}
+
+/// A request for a trusted host may be forwarded, but it must not come from the public internet or
+/// from a page of another site. `Origin: null` is refused too: any site can send it from a sandboxed
+/// frame.
+fn check_trusted_host_request(
+    headers: &axum::http::HeaderMap,
+    host: &str,
+) -> Result<(), &'static str> {
+    // Tailscale sets it on requests that came in from the internet through Funnel.
+    if headers.contains_key("tailscale-funnel-request") {
+        return Err("public_request");
+    }
+    if let Some(origin) = headers.get("origin") {
+        let origin = origin.to_str().map_err(|_| "origin_not_allowed")?;
+        let authority = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"));
+        if authority.is_none_or(|authority| host_of_authority(authority) != host) {
+            return Err("origin_not_allowed");
+        }
+    }
+    Ok(())
+}
+
 /// Is this request, by its own headers, from a direct local client?
 ///
 /// Rejects requests that name a non-local `Host` (DNS rebinding), carry a
@@ -295,9 +337,7 @@ fn is_local_authority(authority: &str) -> bool {
 /// A missing `Host` or `Origin` is fine: plain local tools such as curl or the
 /// CLI send no `Origin`. `Origin: null` (Electron `file://`) and
 /// `vscode-webview://` are the two embedded clients the CORS layer already allows.
-pub(crate) fn check_direct_local_request(
-    headers: &axum::http::HeaderMap,
-) -> Result<(), &'static str> {
+fn check_direct_local_request(headers: &axum::http::HeaderMap) -> Result<(), &'static str> {
     for forwarded in ["x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"] {
         if headers.contains_key(forwarded) {
             return Err("proxied_request");
@@ -333,8 +373,9 @@ fn forbidden(auth_state: &AuthState, error: &str) -> Response<Body> {
         );
     }
     let message = match error {
-        "host_not_allowed" => "The Host header is not a local name. With no api_key set the API only serves direct local clients; set api_key to serve other host names.",
+        "host_not_allowed" => "The Host header is not a local name. With no api_key set the API only serves direct local clients; set api_key to serve other host names, or list a private one in trusted_hosts.",
         "origin_not_allowed" => "The Origin header is not a local origin. With no api_key set the API refuses cross-site requests; set api_key to allow other origins.",
+        "public_request" => "The request came from the public internet. With no api_key set the API never serves those; set api_key first.",
         "proxied_request" => "The request was forwarded by a proxy. With no api_key set the API only serves direct local clients; set api_key before putting a proxy in front of it.",
         other => other,
     };
@@ -426,6 +467,7 @@ mod tests {
             session_secret: String::new(),
             audit_log: None,
             allow_no_auth: false,
+            trusted_hosts: Vec::new(),
         }
     }
 
@@ -436,6 +478,7 @@ mod tests {
             session_secret: key.to_string(),
             audit_log: None,
             allow_no_auth: false,
+            trusted_hosts: Vec::new(),
         }
     }
 
@@ -446,6 +489,7 @@ mod tests {
     fn router(state: AuthState) -> Router {
         Router::new()
             .route("/api/agents/1", get(ok_handler))
+            .route("/api/shutdown", get(ok_handler))
             .route_layer(axum::middleware::from_fn_with_state(state, auth))
     }
 
@@ -606,6 +650,84 @@ mod tests {
         let mut s = auth_state_empty();
         s.allow_no_auth = true;
         assert_eq!(status_for(s, "10.0.0.9", &[("host", "t3rnel.lan")]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn only_a_direct_local_program_may_shut_down_without_the_key() {
+        let status = |ip: &'static str, headers: Vec<(&'static str, &'static str)>| async move {
+            let mut request = req_with(ip, &headers);
+            *request.uri_mut() = "/api/shutdown".parse().unwrap();
+            let app = router(auth_state_with_key("secret"));
+            app.oneshot(request).await.unwrap().status()
+        };
+        let local = status("127.0.0.1", vec![("host", "127.0.0.1:50051")]).await;
+        assert_eq!(local, StatusCode::OK);
+        for (ip, headers) in [
+            ("127.0.0.1", vec![("origin", "https://evil.example.com")]),
+            ("127.0.0.1", vec![("host", "evil.example.com")]),
+            ("127.0.0.1", vec![("x-forwarded-for", "203.0.113.5")]),
+            ("192.168.1.50", vec![]),
+        ] {
+            assert_eq!(status(ip, headers).await, StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    const TRUSTED: &str = "desk.example.ts.net";
+
+    async fn trusted_status(headers: &[(&str, &str)]) -> StatusCode {
+        let mut state = auth_state_empty();
+        state.trusted_hosts = vec![TRUSTED.to_string(), String::new()];
+        status_for(state, "127.0.0.1", headers).await
+    }
+
+    #[tokio::test]
+    async fn a_trusted_host_serves_devices_behind_its_proxy() {
+        let forwarded = ("x-forwarded-for", "100.64.0.7");
+        for headers in [
+            vec![("host", TRUSTED), forwarded],
+            vec![("host", "Desk.Example.TS.net:443"), forwarded],
+            vec![("host", TRUSTED), ("origin", "https://desk.example.ts.net")],
+        ] {
+            assert_eq!(trusted_status(&headers).await, StatusCode::OK, "{headers:?}");
+        }
+        let got = trusted_status(&[("host", "localhost:50051")]).await;
+        assert_eq!(got, StatusCode::OK, "local clients are served as before");
+    }
+
+    #[tokio::test]
+    async fn a_trusted_host_does_not_open_the_api_to_anyone_else() {
+        for headers in [
+            vec![("host", TRUSTED), ("tailscale-funnel-request", "?1")],
+            vec![("host", TRUSTED), ("origin", "https://evil.example.com")],
+            vec![("host", TRUSTED), ("origin", "https://desk.example.ts.net.evil.com")],
+            vec![("host", TRUSTED), ("origin", "https://desk.example.ts.net@evil.com")],
+            vec![("host", TRUSTED), ("origin", "null")],
+            vec![("host", TRUSTED), ("origin", "")],
+            vec![("host", "other.example.ts.net")],
+            vec![("host", "desk.example.ts.net.evil.com")],
+            vec![("host", "")],
+            vec![("x-forwarded-for", "100.64.0.7")],
+            vec![("host", "localhost"), ("x-forwarded-for", "100.64.0.7")],
+        ] {
+            let got = trusted_status(&headers).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "{headers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn naming_a_trusted_host_from_another_machine_is_not_enough() {
+        let mut state = auth_state_empty();
+        state.trusted_hosts = vec![TRUSTED.to_string()];
+        let got = status_for(state, "192.168.1.50", &[("host", TRUSTED)]).await;
+        assert_eq!(got, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_trusted_host_does_not_replace_a_configured_key() {
+        let mut state = auth_state_with_key("secret");
+        state.trusted_hosts = vec![TRUSTED.to_string()];
+        let got = status_for(state, "127.0.0.1", &[("host", TRUSTED)]).await;
+        assert_eq!(got, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

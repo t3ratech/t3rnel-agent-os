@@ -1,6 +1,7 @@
 //! T3rnel daemon server — boots the kernel and serves the HTTP API.
 
 use crate::channel_bridge;
+use crate::llm_key_routes;
 use crate::llm_routes;
 use crate::middleware;
 use crate::rate_limiter;
@@ -259,6 +260,14 @@ pub async fn build_router(
         }
     }
 
+    let trusted_hosts = state.kernel.config.trusted_hosts.clone();
+    if api_key.is_empty() && !trusted_hosts.is_empty() {
+        tracing::warn!(
+            ?trusted_hosts,
+            "No api_key is set: every device that can reach a trusted host has full control"
+        );
+    }
+
     let auth_state = crate::middleware::AuthState {
         api_key: api_key.clone(),
         auth_enabled: state.kernel.config.auth.enabled,
@@ -271,6 +280,7 @@ pub async fn build_router(
         },
         audit_log: Some(kernel.audit_log.clone()),
         allow_no_auth,
+        trusted_hosts,
     };
     let gcra_limiter = rate_limiter::create_rate_limiter();
 
@@ -901,6 +911,19 @@ pub async fn build_router(
         .route("/api/usage/daily", axum::routing::get(routes::usage_daily))
         .route("/api/llm/calls", axum::routing::get(llm_routes::calls))
         .route("/api/llm/usage", axum::routing::get(llm_routes::usage))
+        .route("/api/llm/keys", axum::routing::get(llm_key_routes::list))
+        .route(
+            "/api/llm/keys/{name}",
+            axum::routing::patch(llm_key_routes::change).delete(llm_key_routes::remove),
+        )
+        .route(
+            "/api/llm/keys/{name}/value",
+            axum::routing::put(llm_key_routes::set_value),
+        )
+        .route(
+            "/api/llm/keys/{name}/test",
+            axum::routing::post(llm_key_routes::test),
+        )
         // Sentinel — error and security monitoring
         .route(
             "/api/sentinel",

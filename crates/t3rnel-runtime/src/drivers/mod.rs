@@ -13,7 +13,9 @@ pub mod gemini;
 pub mod health_tracker;
 pub mod jcode;
 pub mod openai;
+pub mod pooled;
 pub mod qwen_code;
+mod refusal;
 pub mod vertex;
 
 use crate::llm_driver::{DriverConfig, LlmDriver, LlmError};

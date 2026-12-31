@@ -36,6 +36,7 @@ pub mod host_functions;
 pub mod ide_driver;
 pub mod image_gen;
 pub mod kernel_handle;
+pub mod key_pool;
 pub mod link_understanding;
 pub mod llm_driver;
 pub mod llm_errors;

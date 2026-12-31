@@ -3,6 +3,7 @@
 //! The kernel manages agent lifecycles, memory, permissions, scheduling,
 //! and inter-agent communication.
 
+pub mod ai_keys;
 pub mod approval;
 pub mod approval_gate;
 pub mod auth;

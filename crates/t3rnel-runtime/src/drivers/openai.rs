@@ -808,18 +808,7 @@ impl LlmDriver for OpenAIDriver {
             let status = resp.status().as_u16();
             request.call.replied(status);
             if status == 429 {
-                if attempt < max_retries {
-                    let retry_ms = crate::retry::compute_backoff(
-                        &crate::retry::llm_retry_config(),
-                        attempt as u32,
-                    );
-                    warn!(status, retry_ms, "Rate limited, retrying");
-                    tokio::time::sleep(std::time::Duration::from_millis(retry_ms)).await;
-                    continue;
-                }
-                return Err(LlmError::RateLimited {
-                    retry_after_ms: 5000,
-                });
+                return Err(super::refusal::rate_limited(resp).await);
             }
 
             if !resp.status().is_success() {
@@ -1274,18 +1263,7 @@ impl LlmDriver for OpenAIDriver {
             let status = resp.status().as_u16();
             request.call.replied(status);
             if status == 429 {
-                if attempt < max_retries {
-                    let retry_ms = crate::retry::compute_backoff(
-                        &crate::retry::llm_retry_config(),
-                        attempt as u32,
-                    );
-                    warn!(status, retry_ms, "Rate limited (stream), retrying");
-                    tokio::time::sleep(std::time::Duration::from_millis(retry_ms)).await;
-                    continue;
-                }
-                return Err(LlmError::RateLimited {
-                    retry_after_ms: 5000,
-                });
+                return Err(super::refusal::rate_limited(resp).await);
             }
 
             if !resp.status().is_success() {

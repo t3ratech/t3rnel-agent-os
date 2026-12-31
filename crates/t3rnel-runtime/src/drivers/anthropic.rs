@@ -367,24 +367,21 @@ impl LlmDriver for AnthropicDriver {
             let status = resp.status().as_u16();
             request.call.replied(status);
 
-            if status == 429 || status == 529 {
+            if status == 429 {
+                    return Err(super::refusal::rate_limited(resp).await);
+            }
+            if status == 529 {
                 if attempt < max_retries {
                     let retry_ms = crate::retry::compute_backoff(
                         &crate::retry::llm_retry_config(),
                         attempt as u32,
                     );
-                    warn!(status, retry_ms, "Rate limited, retrying");
+                    warn!(status, retry_ms, "Overloaded, retrying");
                     tokio::time::sleep(std::time::Duration::from_millis(retry_ms)).await;
                     continue;
                 }
-                return Err(if status == 429 {
-                    LlmError::RateLimited {
-                        retry_after_ms: 5000,
-                    }
-                } else {
-                    LlmError::Overloaded {
-                        retry_after_ms: 5000,
-                    }
+                return Err(LlmError::Overloaded {
+                    retry_after_ms: 5000,
                 });
             }
 
@@ -496,24 +493,21 @@ impl LlmDriver for AnthropicDriver {
             let status = resp.status().as_u16();
             request.call.replied(status);
 
-            if status == 429 || status == 529 {
+            if status == 429 {
+                    return Err(super::refusal::rate_limited(resp).await);
+            }
+            if status == 529 {
                 if attempt < max_retries {
                     let retry_ms = crate::retry::compute_backoff(
                         &crate::retry::llm_retry_config(),
                         attempt as u32,
                     );
-                    warn!(status, retry_ms, "Rate limited (stream), retrying");
+                    warn!(status, retry_ms, "Overloaded (stream), retrying");
                     tokio::time::sleep(std::time::Duration::from_millis(retry_ms)).await;
                     continue;
                 }
-                return Err(if status == 429 {
-                    LlmError::RateLimited {
-                        retry_after_ms: 5000,
-                    }
-                } else {
-                    LlmError::Overloaded {
-                        retry_after_ms: 5000,
-                    }
+                return Err(LlmError::Overloaded {
+                    retry_after_ms: 5000,
                 });
             }
 

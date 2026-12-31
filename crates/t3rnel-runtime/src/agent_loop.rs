@@ -43,6 +43,9 @@ const MAX_RETRIES: u32 = 3;
 /// Base delay for exponential backoff (milliseconds).
 const BASE_RETRY_DELAY_MS: u64 = 1000;
 
+/// Longest a turn waits for a provider that is out of quota. Beyond it the turn fails and says why.
+const LONGEST_RATE_LIMIT_WAIT_MS: u64 = 60_000;
+
 /// Default timeout for individual tool executions (seconds).
 /// Raised from 60s to 120s for browser automation and long-running builds.
 /// Overridable via `T3RNEL_TOOL_TIMEOUT_SECS` env var. Set to `0` to disable
@@ -1651,6 +1654,16 @@ async fn try_fallback_models(
     Err(())
 }
 
+/// How long to wait before asking again after running out of quota. Longer than any wait when
+/// waiting does not help.
+fn quota_wait_ms(error: &LlmError) -> u64 {
+    match error {
+        LlmError::RateLimited { retry_after_ms } => retry_after_ms.unwrap_or(0),
+        LlmError::NoKeyAvailable { retry_after_ms, .. } => retry_after_ms.unwrap_or(u64::MAX),
+        _ => 0,
+    }
+}
+
 /// Call an LLM driver with automatic retry on rate-limit and overload errors.
 ///
 /// Uses the `llm_errors` classifier for smart error handling and the
@@ -1714,7 +1727,8 @@ async fn call_with_retry(
                 }
                 return Ok(response);
             }
-            Err(LlmError::RateLimited { retry_after_ms }) => {
+            Err(e @ (LlmError::RateLimited { .. } | LlmError::NoKeyAvailable { .. })) => {
+                let asked_ms = quota_wait_ms(&e);
                 // Try fallback models on the first rate-limit before recording the failure.
                 if attempt == 0 && !fallback_models.is_empty() {
                     warn!("Primary provider rate-limited, trying fallback models");
@@ -1736,13 +1750,12 @@ async fn call_with_retry(
                         });
                     }
                 }
-                if attempt == MAX_RETRIES {
+                if attempt == MAX_RETRIES || asked_ms > LONGEST_RATE_LIMIT_WAIT_MS {
                     return Err(T3rnelError::LlmDriver(format!(
-                        "Rate limited after {} retries",
-                        MAX_RETRIES
+                        "{e} (after {attempt} retries)"
                     )));
                 }
-                let delay = std::cmp::max(retry_after_ms, BASE_RETRY_DELAY_MS * 2u64.pow(attempt));
+                let delay = std::cmp::max(asked_ms, BASE_RETRY_DELAY_MS * 2u64.pow(attempt));
                 warn!(
                     attempt,
                     delay_ms = delay,
@@ -1927,17 +1940,17 @@ async fn stream_with_retry(
                 }
                 return Ok(response);
             }
-            Err(LlmError::RateLimited { retry_after_ms }) => {
-                if attempt == MAX_RETRIES {
+            Err(e @ (LlmError::RateLimited { .. } | LlmError::NoKeyAvailable { .. })) => {
+                let asked_ms = quota_wait_ms(&e);
+                if attempt == MAX_RETRIES || asked_ms > LONGEST_RATE_LIMIT_WAIT_MS {
                     if let (Some(provider), Some(cooldown)) = (provider, cooldown) {
                         cooldown.record_failure(provider, false);
                     }
                     return Err(T3rnelError::LlmDriver(format!(
-                        "Rate limited after {} retries",
-                        MAX_RETRIES
+                        "{e} (after {attempt} retries)"
                     )));
                 }
-                let delay = std::cmp::max(retry_after_ms, BASE_RETRY_DELAY_MS * 2u64.pow(attempt));
+                let delay = std::cmp::max(asked_ms, BASE_RETRY_DELAY_MS * 2u64.pow(attempt));
                 warn!(
                     attempt,
                     delay_ms = delay,

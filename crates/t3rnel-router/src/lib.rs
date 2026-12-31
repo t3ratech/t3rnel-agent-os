@@ -10,7 +10,7 @@
 mod names;
 mod plan;
 
-pub use names::{find_keys, FoundKey, Secret};
+pub use names::{find_keys, is_key_name, FoundKey, Secret};
 pub use plan::{
     Caller, Candidate, Key, KeyChange, KeyState, Next, NoKeyAvailable, Passed, Pause, Plan, Reason,
     Reply, Route, Storage, SwitchMode, Tier, Verdict,

@@ -66,6 +66,13 @@ impl std::fmt::Debug for CallContext {
 }
 
 impl CallContext {
+    /// Who is calling; empty when nothing is recorded.
+    pub(crate) fn caller_id(&self) -> &str {
+        self.request
+            .as_ref()
+            .map_or("", |request| &request.caller.id)
+    }
+
     /// Note that the call will be abandoned after `limit`, so that being cut off then is recorded as
     /// a timeout and not as a cancellation. An earlier deadline stays.
     pub fn limit_to(&mut self, limit: Duration) {
@@ -321,6 +328,7 @@ fn classify(error: &LlmError) -> (CallStatus, &'static str) {
         LlmError::MissingApiKey(_) => (CallStatus::RejectedKey, "missing_key"),
         LlmError::ModelNotFound(_) => (CallStatus::InvalidRequest, "model_not_found"),
         LlmError::CircuitOpen { .. } => (CallStatus::Skipped, "circuit_open"),
+        LlmError::NoKeyAvailable { .. } => (CallStatus::Skipped, "no_key"),
         LlmError::Parse(_) => (CallStatus::Error, "bad_reply"),
         LlmError::Http(message) => match classify_error(message, None).category {
             LlmErrorCategory::Timeout => (CallStatus::Timeout, "timeout"),
@@ -506,7 +514,9 @@ mod tests {
     #[tokio::test]
     async fn a_forced_fallback_gives_one_row_per_attempt_under_one_request() {
         let memory = memory();
-        let limited = Then::Fail(|| LlmError::RateLimited { retry_after_ms: 1 });
+        let limited = Then::Fail(|| LlmError::RateLimited {
+            retry_after_ms: Some(1),
+        });
         let chain = FallbackDriver::with_entries_and_health_tracker(
             vec![
                 FallbackEntry::new(driver("acme", &[], limited), "acme", ""),

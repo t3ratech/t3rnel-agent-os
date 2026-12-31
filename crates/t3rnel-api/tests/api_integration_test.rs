@@ -1179,6 +1179,7 @@ async fn start_test_server_with_auth(api_key: &str) -> TestServer {
             String::new()
         },
         allow_no_auth: false,
+        trusted_hosts: Vec::new(),
         audit_log: Some(state.kernel.audit_log.clone()),
     };
 

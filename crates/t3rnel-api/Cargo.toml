@@ -11,6 +11,7 @@ t3rnel-types = { path = "../t3rnel-types" }
 t3rnel-kernel = { path = "../t3rnel-kernel" }
 t3rnel-runtime = { path = "../t3rnel-runtime" }
 t3rnel-memory = { path = "../t3rnel-memory" }
+t3rnel-router = { path = "../t3rnel-router" }
 t3rnel-channels = { path = "../t3rnel-channels" }
 t3rnel-conversations = { path = "../t3rnel-conversations" }
 t3rnel-telemetry = { path = "../t3rnel-telemetry" }

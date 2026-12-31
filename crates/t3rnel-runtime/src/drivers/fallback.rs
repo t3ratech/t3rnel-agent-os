@@ -356,7 +356,7 @@ impl FallbackDriver {
                         .call
                         .skipped(&entry.provider, entry.model_for(&request), "local_limit");
                     last_error = Some(LlmError::RateLimited {
-                        retry_after_ms: e.retry_after_ms,
+                        retry_after_ms: Some(e.retry_after_ms),
                     });
                     continue;
                 }
@@ -395,6 +395,7 @@ impl FallbackDriver {
                 }
                 Ok(Err(e @ LlmError::RateLimited { .. }))
                 | Ok(Err(e @ LlmError::Overloaded { .. }))
+                | Ok(Err(e @ LlmError::NoKeyAvailable { .. }))
                 | Ok(Err(e @ LlmError::CircuitOpen { .. })) => {
                     warn!(
                         driver_index = i,
@@ -488,6 +489,7 @@ impl FallbackDriver {
                 }
                 Ok(Err(e @ LlmError::RateLimited { .. }))
                 | Ok(Err(e @ LlmError::Overloaded { .. }))
+                | Ok(Err(e @ LlmError::NoKeyAvailable { .. }))
                 | Ok(Err(e @ LlmError::CircuitOpen { .. })) => {
                     warn!(
                         driver_index = i,
@@ -713,7 +715,7 @@ mod tests {
                 _req: CompletionRequest,
             ) -> Result<CompletionResponse, LlmError> {
                 Err(LlmError::RateLimited {
-                    retry_after_ms: 5000,
+                    retry_after_ms: Some(5000),
                 })
             }
         }
@@ -739,7 +741,7 @@ mod tests {
                 _req: CompletionRequest,
             ) -> Result<CompletionResponse, LlmError> {
                 Err(LlmError::RateLimited {
-                    retry_after_ms: 5000,
+                    retry_after_ms: Some(5000),
                 })
             }
         }

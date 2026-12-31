@@ -1,5 +1,8 @@
 //! Settings of AI keys, and what real calls showed about each one.
 //!
+//! Settings belong to the key. What was learned belongs to the key at one provider: one key name can
+//! serve several, and what one of them says does not hold for the others.
+//!
 //! Values stay where the user keeps them. Only a salted fingerprint is stored here, so that a key
 //! whose value was replaced starts afresh instead of staying rejected.
 
@@ -20,7 +23,7 @@ pub struct StoredKey {
     pub position: Option<i64>,
     /// The user's label. It wins over the one next to the key's value.
     pub account: Option<String>,
-    pub state_since: Option<DateTime<Utc>>,
+    pub state_since: DateTime<Utc>,
     pub last_ok_at: Option<DateTime<Utc>>,
 }
 
@@ -64,6 +67,8 @@ impl From<Tier> for TierName {
     }
 }
 
+/// Reads and writes the stored part of AI keys. Clones share one database.
+#[derive(Clone)]
 pub struct LlmKeyStore {
     conn: Arc<Mutex<Connection>>,
 }
@@ -73,9 +78,16 @@ impl LlmKeyStore {
         Self { conn }
     }
 
+    /// Remove everything stored about a key.
     /// Return what is stored about a key that was found, adding it when it is new. When its value is
     /// not the one seen before, what was learned about the old value is forgotten.
-    pub fn seen(&self, name: &str, value: &Secret, now: DateTime<Utc>) -> T3rnelResult<StoredKey> {
+    pub fn seen(
+        &self,
+        provider: &str,
+        name: &str,
+        value: &Secret,
+        now: DateTime<Utc>,
+    ) -> T3rnelResult<StoredKey> {
         let mut conn = lock(&self.conn)?;
         let change = conn.transaction().map_err(memory_error)?;
         let known: Option<(String, String)> = change
@@ -91,44 +103,59 @@ impl LlmKeyStore {
             let salt = uuid::Uuid::new_v4().to_string();
             change
                 .execute(
-                    "INSERT INTO llm_keys (name, state_since, salt, fingerprint)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(name) DO UPDATE SET state = 'untested', last_ok_at = NULL,
-                        state_since = excluded.state_since, salt = excluded.salt,
+                    "INSERT INTO llm_keys (name, salt, fingerprint) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(name) DO UPDATE SET salt = excluded.salt,
                         fingerprint = excluded.fingerprint",
-                    params![name, timestamp(now), salt, fingerprint(&salt, value)],
+                    params![name, salt, fingerprint(&salt, value)],
                 )
                 .map_err(memory_error)?;
-            change
-                .execute("DELETE FROM llm_key_pauses WHERE key_name = ?1", [name])
-                .map_err(memory_error)?;
+            for sql in [
+                "DELETE FROM llm_key_pauses WHERE key_name = ?1",
+                "DELETE FROM llm_key_states WHERE key_name = ?1",
+            ] {
+                change.execute(sql, [name]).map_err(memory_error)?;
+            }
         }
-        let stored = read(&change, name)?.ok_or_else(|| unknown(name))?;
+        change
+            .execute(
+                "INSERT INTO llm_key_states (key_name, provider, state_since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key_name, provider) DO NOTHING",
+                params![name, provider, timestamp(now)],
+            )
+            .map_err(memory_error)?;
+        let stored = read(&change, provider, name)?;
         change.commit().map_err(memory_error)?;
         Ok(stored)
     }
 
-    /// Store what a call showed about a key.
-    pub fn learn(&self, name: &str, change: &KeyChange, now: DateTime<Utc>) -> T3rnelResult<()> {
+    /// Store what a call to a provider showed about a key.
+    pub fn learn(
+        &self,
+        provider: &str,
+        name: &str,
+        change: &KeyChange,
+        now: DateTime<Utc>,
+    ) -> T3rnelResult<()> {
         let conn = lock(&self.conn)?;
         let now = timestamp(now);
         let set_state = |state: &str, last_ok_at: Option<&str>| {
             conn.execute(
-                "UPDATE llm_keys SET state = ?2, last_ok_at = COALESCE(?4, last_ok_at),
-                    state_since = CASE WHEN state = ?2 THEN state_since ELSE ?3 END
-                 WHERE name = ?1",
-                params![name, state, now, last_ok_at],
+                "UPDATE llm_key_states SET state = ?3, last_ok_at = COALESCE(?5, last_ok_at),
+                    state_since = CASE WHEN state = ?3 THEN state_since ELSE ?4 END
+                 WHERE key_name = ?1 AND provider = ?2",
+                params![name, provider, state, now, last_ok_at],
             )
         };
         match change {
             KeyChange::Works => set_state("working", Some(&now)),
             KeyChange::Rejected => set_state("rejected", None),
             KeyChange::Rests(pause) => conn.execute(
-                "INSERT INTO llm_key_pauses (key_name, model, until)
-                 SELECT name, ?2, ?3 FROM llm_keys WHERE name = ?1
-                 ON CONFLICT(key_name, model) DO UPDATE SET until = excluded.until",
+                "INSERT INTO llm_key_pauses (key_name, provider, model, until)
+                 SELECT name, ?2, ?3, ?4 FROM llm_keys WHERE name = ?1
+                 ON CONFLICT(key_name, provider, model) DO UPDATE SET until = excluded.until",
                 params![
                     name,
+                    provider,
                     pause.model.as_deref().unwrap_or(""),
                     timestamp(pause.until)
                 ],
@@ -139,7 +166,7 @@ impl LlmKeyStore {
     }
 
     /// Change a key's settings. Fails when the key was never seen.
-    pub fn update(&self, name: &str, settings: &KeySettings) -> T3rnelResult<StoredKey> {
+    pub fn update(&self, name: &str, settings: &KeySettings) -> T3rnelResult<()> {
         let conn = lock(&self.conn)?;
         let reserved_for = settings
             .reserved_for
@@ -147,43 +174,61 @@ impl LlmKeyStore {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| T3rnelError::Memory(e.to_string()))?;
-        conn.execute(
-            "UPDATE llm_keys SET enabled = COALESCE(?2, enabled),
-                position = COALESCE(?3, position), account = COALESCE(?4, account),
-                tier = COALESCE(?5, tier), reserved_for = COALESCE(?6, reserved_for)
-             WHERE name = ?1",
-            params![
-                name,
-                settings.enabled,
-                settings.position,
-                settings.account,
-                settings.tier.map(TierName::as_str),
-                reserved_for,
-            ],
-        )
-        .map_err(memory_error)?;
-        read(&conn, name)?.ok_or_else(|| unknown(name))
+        let changed = conn
+            .execute(
+                "UPDATE llm_keys SET enabled = COALESCE(?2, enabled),
+                    position = COALESCE(?3, position), account = COALESCE(?4, account),
+                    tier = COALESCE(?5, tier), reserved_for = COALESCE(?6, reserved_for)
+                 WHERE name = ?1",
+                params![
+                    name,
+                    settings.enabled,
+                    settings.position,
+                    settings.account,
+                    settings.tier.map(TierName::as_str),
+                    reserved_for,
+                ],
+            )
+            .map_err(memory_error)?;
+        if changed == 0 {
+            let message = format!("no AI key is named '{name}'");
+            return Err(T3rnelError::Memory(message));
+        }
+        Ok(())
     }
 
-    /// Let a key be tried again, whatever was learned about it before.
-    pub fn retry(&self, name: &str, now: DateTime<Utc>) -> T3rnelResult<()> {
+    pub fn forget(&self, name: &str) -> T3rnelResult<()> {
+        let mut conn = lock(&self.conn)?;
+        let change = conn.transaction().map_err(memory_error)?;
+        for sql in [
+            "DELETE FROM llm_key_pauses WHERE key_name = ?1",
+            "DELETE FROM llm_key_states WHERE key_name = ?1",
+            "DELETE FROM llm_keys WHERE name = ?1",
+        ] {
+            change.execute(sql, [name]).map_err(memory_error)?;
+        }
+        change.commit().map_err(memory_error)
+    }
+
+    /// Let a key be tried again at a provider, whatever was learned about it there before.
+    pub fn retry(&self, provider: &str, name: &str, now: DateTime<Utc>) -> T3rnelResult<()> {
         let mut conn = lock(&self.conn)?;
         let change = conn.transaction().map_err(memory_error)?;
         change
             .execute(
-                "UPDATE llm_keys SET state = 'untested', state_since = ?2 WHERE name = ?1",
-                params![name, timestamp(now)],
+                "UPDATE llm_key_states SET state = 'untested', state_since = ?3
+                 WHERE key_name = ?1 AND provider = ?2",
+                params![name, provider, timestamp(now)],
             )
             .map_err(memory_error)?;
         change
-            .execute("DELETE FROM llm_key_pauses WHERE key_name = ?1", [name])
+            .execute(
+                "DELETE FROM llm_key_pauses WHERE key_name = ?1 AND provider = ?2",
+                [name, provider],
+            )
             .map_err(memory_error)?;
         change.commit().map_err(memory_error)
     }
-}
-
-fn unknown(name: &str) -> T3rnelError {
-    T3rnelError::Memory(format!("no AI key is named '{name}'"))
 }
 
 fn fingerprint(salt: &str, value: &Secret) -> String {
@@ -193,12 +238,15 @@ fn fingerprint(salt: &str, value: &Secret) -> String {
     hex::encode(hash.finalize())
 }
 
-fn read(conn: &Connection, name: &str) -> T3rnelResult<Option<StoredKey>> {
+fn read(conn: &Connection, provider: &str, name: &str) -> T3rnelResult<StoredKey> {
     let mut statement = conn
-        .prepare("SELECT model, until FROM llm_key_pauses WHERE key_name = ?1 ORDER BY model")
+        .prepare(
+            "SELECT model, until FROM llm_key_pauses WHERE key_name = ?1 AND provider = ?2
+             ORDER BY model",
+        )
         .map_err(memory_error)?;
     let pauses = statement
-        .query_map([name], |row| {
+        .query_map([name, provider], |row| {
             Ok(Pause {
                 model: Some(row.get(0)?).filter(|model: &String| !model.is_empty()),
                 until: row.get(1)?,
@@ -208,11 +256,11 @@ fn read(conn: &Connection, name: &str) -> T3rnelResult<Option<StoredKey>> {
         .map_err(memory_error)?;
     conn.query_row(
         "SELECT name, enabled, position, account, tier, reserved_for, state, state_since, last_ok_at
-         FROM llm_keys WHERE name = ?1",
-        [name],
+         FROM llm_keys JOIN llm_key_states ON key_name = name
+         WHERE name = ?1 AND provider = ?2",
+        [name, provider],
         |row| stored_key(row, pauses),
     )
-    .optional()
     .map_err(memory_error)
 }
 
@@ -265,9 +313,9 @@ mod tests {
 
     #[test]
     fn a_new_key_is_on_untested_and_of_unknown_cost() {
-        let found = store().seen("K", &Secret::new("a"), at(1)).unwrap();
+        let found = store().seen("acme", "K", &Secret::new("a"), at(1)).unwrap();
         assert_eq!(found.key, Key::new("K", Tier::Unknown));
-        assert_eq!(found.state_since, Some(at(1)));
+        assert_eq!(found.state_since, at(1));
         assert_eq!((found.position, found.account), (None, None));
     }
 
@@ -275,7 +323,7 @@ mod tests {
     fn what_was_learned_stays_until_the_value_is_replaced() {
         let store = store();
         let old = Secret::new("old");
-        store.seen("K", &old, at(1)).unwrap();
+        store.seen("acme", "K", &old, at(1)).unwrap();
         let off = KeySettings {
             enabled: Some(false),
             tier: Some(TierName::Free),
@@ -287,18 +335,20 @@ mod tests {
             until: at(9),
         };
         store
-            .learn("K", &KeyChange::Rests(pause.clone()), at(2))
+            .learn("acme", "K", &KeyChange::Rests(pause.clone()), at(2))
             .unwrap();
-        store.learn("K", &KeyChange::Rejected, at(3)).unwrap();
+        store
+            .learn("acme", "K", &KeyChange::Rejected, at(3))
+            .unwrap();
 
-        let same = store.seen("K", &old, at(4)).unwrap();
+        let same = store.seen("acme", "K", &old, at(4)).unwrap();
         assert_eq!(same.key.state, KeyState::Rejected);
-        assert_eq!(same.state_since, Some(at(3)));
+        assert_eq!(same.state_since, at(3));
         assert_eq!(same.key.pauses, [pause]);
 
-        let replaced = store.seen("K", &Secret::new("new"), at(5)).unwrap();
+        let replaced = store.seen("acme", "K", &Secret::new("new"), at(5)).unwrap();
         assert_eq!(replaced.key.state, KeyState::Untested);
-        assert_eq!(replaced.state_since, Some(at(5)));
+        assert_eq!(replaced.state_since, at(5));
         assert!(replaced.key.pauses.is_empty());
         assert!(!replaced.key.enabled, "settings belong to the name");
         assert_eq!(replaced.key.tier, Tier::Free);
@@ -308,12 +358,12 @@ mod tests {
     fn a_state_keeps_the_moment_it_began() {
         let store = store();
         let value = Secret::new("a");
-        store.seen("K", &value, at(1)).unwrap();
-        store.learn("K", &KeyChange::Works, at(2)).unwrap();
-        store.learn("K", &KeyChange::Works, at(3)).unwrap();
-        let found = store.seen("K", &value, at(4)).unwrap();
+        store.seen("acme", "K", &value, at(1)).unwrap();
+        store.learn("acme", "K", &KeyChange::Works, at(2)).unwrap();
+        store.learn("acme", "K", &KeyChange::Works, at(3)).unwrap();
+        let found = store.seen("acme", "K", &value, at(4)).unwrap();
         assert_eq!(found.key.state, KeyState::Working);
-        assert_eq!(found.state_since, Some(at(2)));
+        assert_eq!(found.state_since, at(2));
         assert_eq!(found.last_ok_at, Some(at(3)));
     }
 
@@ -321,15 +371,17 @@ mod tests {
     fn a_whole_key_and_one_model_rest_separately_and_the_newest_time_counts() {
         let store = store();
         let value = Secret::new("a");
-        store.seen("K", &value, at(1)).unwrap();
+        store.seen("acme", "K", &value, at(1)).unwrap();
         for (model, hour) in [(None, 5), (Some("m"), 6), (Some("m"), 7)] {
             let pause = Pause {
                 model: model.map(str::to_string),
                 until: at(hour),
             };
-            store.learn("K", &KeyChange::Rests(pause), at(2)).unwrap();
+            store
+                .learn("acme", "K", &KeyChange::Rests(pause), at(2))
+                .unwrap();
         }
-        let pauses = store.seen("K", &value, at(3)).unwrap().key.pauses;
+        let pauses = store.seen("acme", "K", &value, at(3)).unwrap().key.pauses;
         let found: Vec<_> = pauses
             .iter()
             .map(|p| (p.model.as_deref(), p.until))
@@ -338,38 +390,79 @@ mod tests {
     }
 
     #[test]
-    fn asking_to_retry_clears_a_rejection_and_the_pauses() {
+    fn what_one_provider_says_about_a_key_does_not_hold_for_another() {
         let store = store();
         let value = Secret::new("a");
-        store.seen("K", &value, at(1)).unwrap();
+        let see = |provider| store.seen(provider, "K", &value, at(1)).unwrap();
+        see("acme");
+        see("beta");
         let pause = Pause {
             model: None,
             until: at(9),
         };
-        store.learn("K", &KeyChange::Rests(pause), at(2)).unwrap();
-        store.learn("K", &KeyChange::Rejected, at(2)).unwrap();
-        store.retry("K", at(3)).unwrap();
-        let found = store.seen("K", &value, at(4)).unwrap();
+        let rests = KeyChange::Rests(pause.clone());
+        store.learn("acme", "K", &rests, at(2)).unwrap();
+        store
+            .learn("acme", "K", &KeyChange::Rejected, at(2))
+            .unwrap();
+        assert_eq!(see("beta").key, Key::new("K", Tier::Unknown));
+        store.retry("beta", "K", at(3)).unwrap();
+        assert_eq!(see("acme").key.state, KeyState::Rejected);
+        assert_eq!(see("acme").key.pauses, [pause]);
+
+        // Settings, and a new value, count everywhere.
+        let off = KeySettings {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        store.update("K", &off).unwrap();
+        assert!(!see("acme").key.enabled && !see("beta").key.enabled);
+        store.seen("beta", "K", &Secret::new("b"), at(4)).unwrap();
+        let replaced = store.seen("acme", "K", &Secret::new("b"), at(5)).unwrap();
+        assert_eq!(replaced.key.state, KeyState::Untested);
+        assert!(replaced.key.pauses.is_empty());
+    }
+
+    #[test]
+    fn asking_to_retry_clears_a_rejection_and_the_pauses() {
+        let store = store();
+        let value = Secret::new("a");
+        store.seen("acme", "K", &value, at(1)).unwrap();
+        let pause = Pause {
+            model: None,
+            until: at(9),
+        };
+        store
+            .learn("acme", "K", &KeyChange::Rests(pause), at(2))
+            .unwrap();
+        store
+            .learn("acme", "K", &KeyChange::Rejected, at(2))
+            .unwrap();
+        store.retry("acme", "K", at(3)).unwrap();
+        let found = store.seen("acme", "K", &value, at(4)).unwrap();
         assert_eq!(found.key, Key::new("K", Tier::Unknown));
     }
 
     #[test]
     fn settings_change_only_what_is_given_and_an_empty_label_removes_it() {
         let store = store();
-        store.seen("K", &Secret::new("a"), at(1)).unwrap();
+        let value = Secret::new("a");
+        store.seen("acme", "K", &value, at(1)).unwrap();
         let first = KeySettings {
             position: Some(3),
             account: Some("one@example.com".into()),
             reserved_for: Some(vec!["videos".into()]),
             ..Default::default()
         };
-        let found = store.update("K", &first).unwrap();
+        store.update("K", &first).unwrap();
+        let found = store.seen("acme", "K", &value, at(2)).unwrap();
         assert_eq!(found.account.as_deref(), Some("one@example.com"));
         let no_label = KeySettings {
             account: Some(String::new()),
             ..Default::default()
         };
-        let found = store.update("K", &no_label).unwrap();
+        store.update("K", &no_label).unwrap();
+        let found = store.seen("acme", "K", &value, at(2)).unwrap();
         assert_eq!(found.account, None);
         assert_eq!(found.position, Some(3));
         assert_eq!(found.key.reserved_for, ["videos"]);
@@ -381,24 +474,24 @@ mod tests {
     fn a_damaged_reservation_is_an_error_and_not_an_open_key() {
         let store = store();
         let value = Secret::new("a");
-        store.seen("K", &value, at(1)).unwrap();
+        store.seen("acme", "K", &value, at(1)).unwrap();
         lock(&store.conn)
             .unwrap()
             .execute("UPDATE llm_keys SET reserved_for = 'videos'", [])
             .unwrap();
-        assert!(store.seen("K", &value, at(2)).is_err());
+        assert!(store.seen("acme", "K", &value, at(2)).is_err());
     }
 
     #[test]
     fn the_value_is_not_in_the_database() {
         let store = store();
         store
-            .seen("K", &Secret::new("planted-value"), at(1))
+            .seen("acme", "K", &Secret::new("planted-value"), at(1))
             .unwrap();
         let conn = lock(&store.conn).unwrap();
         let row: String = conn
             .query_row(
-                "SELECT name || state || salt || fingerprint FROM llm_keys",
+                "SELECT name || salt || fingerprint FROM llm_keys",
                 [],
                 |row| row.get(0),
             )

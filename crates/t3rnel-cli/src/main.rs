@@ -6,6 +6,7 @@
 mod acp;
 mod bundled_agents;
 mod dotenv;
+mod keys_cmd;
 mod launcher;
 mod mcp;
 mod plugin_cmd;
@@ -204,6 +205,11 @@ enum Commands {
     Integrations {
         /// Search query (optional — lists all if omitted).
         query: Option<String>,
+    },
+    /// List your AI keys and change how they are used: order, on or off, account, test.
+    Keys {
+        #[command(subcommand)]
+        command: Option<keys_cmd::KeysCommands>,
     },
     /// Manage the credential vault (init, set, list, remove) [*].
     #[command(subcommand)]
@@ -1201,6 +1207,7 @@ fn main() {
         Some(Commands::Add { name, key }) => cmd_integration_add(&name, key.as_deref()),
         Some(Commands::Remove { name }) => cmd_integration_remove(&name),
         Some(Commands::Integrations { query }) => cmd_integrations_list(query.as_deref()),
+        Some(Commands::Keys { command }) => keys_cmd::run(command),
         Some(Commands::Vault(sub)) => match sub {
             VaultCommands::Init => cmd_vault_init(),
             VaultCommands::Set { key } => cmd_vault_set(&key),

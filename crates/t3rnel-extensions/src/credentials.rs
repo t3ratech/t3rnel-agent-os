@@ -36,6 +36,8 @@ pub struct CredentialResolver {
     dotenv_paths: Vec<PathBuf>,
     /// The vault and dotenv files as they were when last read.
     stamps: Vec<FileStamp>,
+    /// See [`Self::revision`].
+    revision: u64,
 }
 
 /// Every credential by name, for finding a provider's numbered keys.
@@ -58,6 +60,7 @@ impl CredentialResolver {
             vault_path: None,
             dotenv_paths: dotenv_paths.iter().map(|p| p.to_path_buf()).collect(),
             stamps: Vec::new(),
+            revision: 0,
         };
         resolver.stamps = resolver.current_stamps();
         resolver.read_dotenv_files();
@@ -77,6 +80,7 @@ impl CredentialResolver {
     /// invisible until this runs. A missing/unlockable vault keeps the
     /// previous one rather than dropping credentials.
     pub fn refresh(&mut self) {
+        self.revision += 1;
         // Taken first: a file that changes while it is read is read again next time.
         self.stamps = self.current_stamps();
         if let Some(ref vp) = self.vault_path {
@@ -98,6 +102,12 @@ impl CredentialResolver {
             self.refresh();
         }
         changed
+    }
+
+    /// Goes up whenever a credential may have changed. Someone who keeps what they looked up here can
+    /// tell by it that it is out of date, whoever noticed the change first.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     fn current_stamps(&self) -> Vec<FileStamp> {
@@ -247,6 +257,7 @@ impl CredentialResolver {
     pub fn store_in_vault(&mut self, key: &str, value: Zeroizing<String>) -> ExtensionResult<()> {
         if let Some(ref mut vault) = self.vault {
             vault.set(key.to_string(), value)?;
+            self.revision += 1;
             Ok(())
         } else {
             Err(crate::ExtensionError::Vault(
@@ -260,11 +271,13 @@ impl CredentialResolver {
     /// doesn't return a stale value from the boot-time snapshot.
     pub fn clear_dotenv_cache(&mut self, key: &str) {
         self.dotenv.remove(key);
+        self.revision += 1;
     }
 
     /// Remove a credential from the vault (if available).
     pub fn remove_from_vault(&mut self, key: &str) -> ExtensionResult<bool> {
         if let Some(ref mut vault) = self.vault {
+            self.revision += 1;
             vault.remove(key)
         } else {
             Err(crate::ExtensionError::Vault(

@@ -1285,6 +1285,10 @@ pub struct KernelConfig {
     /// require a `Authorization: Bearer <key>` header.
     /// If empty, the API is unauthenticated (local development only).
     pub api_key: String,
+    /// Host names that a private proxy on this machine serves to your own devices, such as the name
+    /// Tailscale Serve gives it. Only matters without an `api_key`: every device that can reach such a
+    /// name then has full control. Never list a name that is reachable from the internet.
+    pub trusted_hosts: Vec<String>,
     /// Kernel operating mode (stable, default, dev).
     #[serde(default)]
     pub mode: KernelMode,
@@ -1702,6 +1706,7 @@ impl Default for KernelConfig {
             conversations: ConversationsConfig::default(),
             social: crate::social::SocialConfig::default(),
             api_key: String::new(),
+            trusted_hosts: Vec::new(),
             mode: KernelMode::default(),
             language: "en".to_string(),
             users: Vec::new(),

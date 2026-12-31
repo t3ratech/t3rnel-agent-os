@@ -38,6 +38,7 @@ pub mod channel_bridge;
 pub mod conversations;
 pub mod conversations_core;
 pub mod grpc;
+pub mod llm_key_routes;
 pub mod llm_routes;
 pub mod mail_mirror;
 pub mod memory_bridge;
