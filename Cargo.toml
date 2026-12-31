@@ -4,6 +4,7 @@ members = [
     "crates/t3rnel-types",
     "crates/t3rnel-memory",
     "crates/t3rnel-runtime",
+    "crates/t3rnel-router",
     "crates/t3rnel-prompts",
     "crates/t3rnel-eval",
     "crates/t3rnel-wire",

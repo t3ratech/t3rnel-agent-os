@@ -1,0 +1,10 @@
+[package]
+name = "t3rnel-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chooses which AI key and model to use next, without network, database or file access"
+
+[dependencies]
+chrono = { workspace = true }
+zeroize = { workspace = true }

@@ -5405,6 +5405,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3rnel-router"
+version = "0.6.4"
+dependencies = [
+ "chrono",
+ "zeroize",
+]
+
+[[package]]
 name = "t3rnel-runtime"
 version = "0.6.4"
 dependencies = [
