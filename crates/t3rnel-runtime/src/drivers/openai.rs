@@ -320,6 +320,9 @@ struct OaiToolDef {
 
 #[derive(Debug, Deserialize)]
 struct OaiResponse {
+    /// The model that answered, which a gateway may have chosen itself.
+    #[serde(default)]
+    model: Option<String>,
     choices: Vec<OaiChoice>,
     usage: Option<OaiUsage>,
 }
@@ -782,6 +785,7 @@ impl LlmDriver for OpenAIDriver {
 
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = self.chat_url(&request.model);
             debug!(url = %url, attempt, "Sending OpenAI API request");
 
@@ -802,6 +806,7 @@ impl LlmDriver for OpenAIDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
             if status == 429 {
                 if attempt < max_retries {
                     let retry_ms = crate::retry::compute_backoff(
@@ -933,6 +938,9 @@ impl LlmDriver for OpenAIDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
             let oai_response: OaiResponse =
                 serde_json::from_str(&body).map_err(|e| LlmError::Parse(e.to_string()))?;
+            if let Some(model) = &oai_response.model {
+                request.call.served_by(model);
+            }
 
             let choice = oai_response
                 .choices
@@ -1243,6 +1251,7 @@ impl LlmDriver for OpenAIDriver {
         // Retry loop for the initial HTTP request
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = self.chat_url(&request.model);
             debug!(url = %url, attempt, "Sending OpenAI streaming request");
 
@@ -1263,6 +1272,7 @@ impl LlmDriver for OpenAIDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
             if status == 429 {
                 if attempt < max_retries {
                     let retry_ms = crate::retry::compute_backoff(
@@ -1437,6 +1447,9 @@ impl LlmDriver for OpenAIDriver {
                         Ok(v) => v,
                         Err(_) => continue,
                     };
+                    if let Some(model) = json.get("model").and_then(|m| m.as_str()) {
+                        request.call.served_by(model);
+                    }
 
                     // Extract usage if present (some providers send it in the last chunk)
                     if let Some(u) = json.get("usage") {
@@ -2206,6 +2219,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: effort.map(str::to_string),
+            call: Default::default(),
         }
     }
 

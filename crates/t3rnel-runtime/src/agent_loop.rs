@@ -4,6 +4,7 @@
 //! calling the LLM, executing tool calls, and saving the conversation.
 
 use crate::auth_cooldown::{CooldownVerdict, ProviderCooldown};
+use crate::call_record::CallScope;
 use crate::context_budget::{apply_context_guard, truncate_tool_result_dynamic, ContextBudget};
 use crate::context_overflow::{recover_from_overflow, RecoveryStage};
 use crate::embedding::EmbeddingDriver;
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use t3rnel_memory::llm_calls::{Caller, CallerKind};
 use t3rnel_memory::namespace::MemoryNamespace;
 use t3rnel_memory::session::Session;
 use t3rnel_memory::MemorySubstrate;
@@ -642,6 +644,10 @@ pub async fn run_agent_loop(
     user_content_blocks: Option<Vec<ContentBlock>>,
 ) -> T3rnelResult<AgentLoopResult> {
     info!(agent = %manifest.name, "Starting agent loop");
+    let calls = CallScope::new(
+        memory.llm_calls().recorder(),
+        Caller::new(CallerKind::Agent, &manifest.name),
+    );
 
     // Extract hand-allowed env vars from manifest metadata (set by kernel for hand settings)
     let hand_allowed_env: Vec<String> = manifest
@@ -853,6 +859,7 @@ pub async fn run_agent_loop(
         let api_model = strip_provider_prefix(&manifest.model.model, &manifest.model.provider);
 
         let request = CompletionRequest {
+            call: calls.request(&api_model),
             model: api_model,
             messages: messages.clone(),
             tools: available_tools.to_vec(),
@@ -1564,6 +1571,9 @@ async fn try_fallback_models(
                 model = %fb.model,
                 "Skipping same-provider fallback after provider-level failure"
             );
+            request
+                .call
+                .skipped(&fb.provider, &fb.model, "provider_failed");
             continue;
         }
 
@@ -1578,6 +1588,7 @@ async fn try_fallback_models(
                     model = %fb.model,
                     "Skipping fallback provider in cooldown"
                 );
+                request.call.skipped(&fb.provider, &fb.model, "cooldown");
                 continue;
             }
         }
@@ -1587,6 +1598,7 @@ async fn try_fallback_models(
             .and_then(|env_name| std::env::var(env_name).ok());
         let fb_config = crate::llm_driver::DriverConfig {
             provider: fb.provider.clone(),
+            key_name: api_key.as_ref().and(fb.api_key_env.clone()),
             api_key,
             base_url: fb.base_url.clone(),
             skip_permissions: true,
@@ -1666,6 +1678,11 @@ async fn call_with_retry(
                 reason: _,
                 retry_after_secs,
             } => {
+                request.call.skipped(
+                    driver_provider.unwrap_or("unknown"),
+                    &request.model,
+                    "cooldown",
+                );
                 return Err(T3rnelError::ProviderCooldown {
                     provider: provider.to_string(),
                     retry_after_secs,
@@ -1982,6 +1999,7 @@ async fn stream_with_retry(
                             .and_then(|env_name| std::env::var(env_name).ok());
                         let fb_config = DriverConfig {
                             provider: fb.provider.clone(),
+                            key_name: api_key.as_ref().and(fb.api_key_env.clone()),
                             api_key,
                             base_url: fb.base_url.clone(),
                             skip_permissions: true,
@@ -2077,6 +2095,10 @@ pub async fn run_agent_loop_streaming(
     user_content_blocks: Option<Vec<ContentBlock>>,
 ) -> T3rnelResult<AgentLoopResult> {
     info!(agent = %manifest.name, "Starting streaming agent loop");
+    let calls = CallScope::new(
+        memory.llm_calls().recorder(),
+        Caller::new(CallerKind::Agent, &manifest.name),
+    );
 
     // Extract hand-allowed env vars from manifest metadata (set by kernel for hand settings)
     let hand_allowed_env: Vec<String> = manifest
@@ -2297,6 +2319,7 @@ pub async fn run_agent_loop_streaming(
         let api_model = strip_provider_prefix(&manifest.model.model, &manifest.model.provider);
 
         let request = CompletionRequest {
+            call: calls.request(&api_model),
             model: api_model,
             messages: messages.clone(),
             tools: available_tools.to_vec(),

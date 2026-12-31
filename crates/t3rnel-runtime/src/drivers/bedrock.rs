@@ -717,6 +717,7 @@ impl LlmDriver for BedrockDriver {
 
         let max_retries = 3u32;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let request_builder = self
                 .client
                 .post(&url)
@@ -730,6 +731,7 @@ impl LlmDriver for BedrockDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 503 {
                 if attempt < max_retries {

@@ -12860,6 +12860,7 @@ pub async fn test_provider(
     let start = std::time::Instant::now();
     let driver_config = t3rnel_runtime::llm_driver::DriverConfig {
         provider: name.clone(),
+        key_name: api_key.as_ref().map(|_| env_var.clone()),
         api_key,
         base_url: if base_url.is_empty() {
             None
@@ -12882,6 +12883,13 @@ pub async fn test_provider(
                 system: None,
                 thinking: None,
                 reasoning_effort: None,
+                call: state
+                    .kernel
+                    .call_scope(
+                        t3rnel_memory::llm_calls::CallerKind::Service,
+                        "provider-test",
+                    )
+                    .request(&default_model),
             };
             match driver.complete(test_req).await {
                 Ok(_) => {

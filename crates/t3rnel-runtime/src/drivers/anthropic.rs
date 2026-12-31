@@ -349,6 +349,7 @@ impl LlmDriver for AnthropicDriver {
         // Retry loop for rate limits and overloads
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = format!("{}/v1/messages", self.base_url);
             debug!(url = %url, attempt, "Sending Anthropic API request");
 
@@ -364,6 +365,7 @@ impl LlmDriver for AnthropicDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 529 {
                 if attempt < max_retries {
@@ -476,6 +478,7 @@ impl LlmDriver for AnthropicDriver {
         // Retry loop for the initial HTTP request
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = format!("{}/v1/messages", self.base_url);
             debug!(url = %url, attempt, "Sending Anthropic streaming request");
 
@@ -491,6 +494,7 @@ impl LlmDriver for AnthropicDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 529 {
                 if attempt < max_retries {

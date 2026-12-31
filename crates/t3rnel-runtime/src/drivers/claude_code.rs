@@ -768,6 +768,7 @@ mod tests {
             system: Some("You are helpful.".to_string()),
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let prompt = ClaudeCodeDriver::build_prompt(&request);
@@ -805,6 +806,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let prompt = ClaudeCodeDriver::build_prompt(&request);
@@ -839,6 +841,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let prompt = ClaudeCodeDriver::build_prompt(&request);

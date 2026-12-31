@@ -15,6 +15,7 @@ pub mod audit;
 pub mod auth_cooldown;
 pub mod briefing;
 pub mod browser;
+pub mod call_record;
 pub mod category_registry;
 pub mod channels;
 pub mod circuit_breaker;

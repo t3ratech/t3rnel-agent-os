@@ -94,6 +94,9 @@ const BILLING_PATTERNS: &[&str] = &[
 /// only use patterns here as a fallback for status-less classification.
 const AUTH_PATTERNS: &[&str] = &[
     "invalid api key",
+    "api key not valid",
+    "api_key_invalid",
+    "api key expired",
     "invalid api_key",
     "invalid apikey",
     "incorrect api key",
@@ -727,6 +730,16 @@ mod tests {
 
         let e = classify_error("Authentication failed for this endpoint", None);
         assert_eq!(e.category, LlmErrorCategory::Auth);
+
+        // Gemini refuses a dead key with 400, not 401.
+        for message in [
+            "API key not valid. Please pass a valid API key.",
+            "API key expired. Please renew the API key.",
+            r#"{"reason": "API_KEY_INVALID"}"#,
+        ] {
+            let e = classify_error(message, Some(400));
+            assert_eq!(e.category, LlmErrorCategory::Auth, "{message}");
+        }
     }
 
     #[test]

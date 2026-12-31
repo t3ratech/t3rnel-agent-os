@@ -7,6 +7,8 @@
 //! endpoint returns instantly on repeated dashboard loads instead of blocking
 //! on TCP connect timeouts to unreachable local services.
 
+use crate::call_record::CallContext;
+use crate::llm_driver::LlmError;
 use dashmap::DashMap;
 use std::time::{Duration, Instant};
 
@@ -226,6 +228,8 @@ pub async fn probe_model(
     base_url: &str,
     model: &str,
     api_key: Option<&str>,
+    key_name: Option<&str>,
+    call: &CallContext,
 ) -> Result<u64, String> {
     let start = Instant::now();
 
@@ -276,19 +280,25 @@ pub async fn probe_model(
         }
     }
 
-    let resp = req.send().await.map_err(|e| format!("{e}"))?;
-    let latency = start.elapsed().as_millis() as u64;
-
-    if resp.status().is_success() {
-        Ok(latency)
-    } else {
+    let send = async {
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| LlmError::Http(e.to_string()))?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        Err(format!(
-            "HTTP {status}: {}",
-            crate::str_utils::safe_truncate_str(&body, 200)
-        ))
-    }
+        Err(LlmError::Api {
+            status,
+            message: crate::str_utils::safe_truncate_str(&body, 200).to_string(),
+        })
+    };
+    call.record(provider, key_name, model, send)
+        .await
+        .map(|()| start.elapsed().as_millis() as u64)
+        .map_err(|e| e.to_string())
 }
 
 fn is_gemini_provider(provider: &str) -> bool {
@@ -374,7 +384,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_probe_model_unreachable() {
-        let result = probe_model("test", "http://127.0.0.1:19998/v1", "test-model", None).await;
+        let result = probe_model(
+            "test",
+            "http://127.0.0.1:19998/v1",
+            "test-model",
+            None,
+            None,
+            &CallContext::default(),
+        )
+        .await;
         assert!(result.is_err());
     }
 

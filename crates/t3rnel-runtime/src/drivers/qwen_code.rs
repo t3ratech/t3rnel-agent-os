@@ -465,6 +465,7 @@ mod tests {
             system: Some("You are helpful.".to_string()),
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let prompt = QwenCodeDriver::build_prompt(&request);

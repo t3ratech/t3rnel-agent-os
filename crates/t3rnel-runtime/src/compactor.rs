@@ -10,6 +10,7 @@
 //! 2. Adaptive chunked summarization with merge (handles large histories)
 //! 3. Minimal fallback without LLM (when summarization is unavailable)
 
+use crate::call_record::CallScope;
 use crate::llm_driver::{CompletionRequest, LlmDriver};
 use crate::str_utils::safe_truncate_str;
 use serde::Serialize;
@@ -448,6 +449,7 @@ async fn summarize_messages(
     model: &str,
     messages: &[Message],
     config: &CompactionConfig,
+    calls: &CallScope,
 ) -> Result<String, String> {
     let mut conversation_text = build_conversation_text(messages, config);
 
@@ -495,6 +497,7 @@ async fn summarize_messages(
         ),
         thinking: None,
         reasoning_effort: None,
+        call: calls.request(model),
     };
 
     // Retry logic for transient failures
@@ -532,6 +535,7 @@ async fn summarize_in_chunks(
     model: &str,
     messages: &[Message],
     config: &CompactionConfig,
+    calls: &CallScope,
 ) -> Result<String, String> {
     let chunk_ratio = compute_adaptive_chunk_ratio(messages, config);
     let chunk_size = (messages.len() as f64 * chunk_ratio).ceil() as usize;
@@ -546,7 +550,7 @@ async fn summarize_in_chunks(
     let mut success_count = 0usize;
     let mut last_chunk_error = String::new();
     for (i, chunk) in messages.chunks(chunk_size).enumerate() {
-        match summarize_messages(driver.clone(), model, chunk, config).await {
+        match summarize_messages(driver.clone(), model, chunk, config, calls).await {
             Ok(summary) => {
                 info!(chunk = i, summary_len = summary.len(), "Chunk summarized");
                 summaries.push(summary);
@@ -616,6 +620,7 @@ async fn summarize_in_chunks(
         ),
         thinking: None,
         reasoning_effort: None,
+        call: calls.request(model),
     };
 
     match driver.complete(merge_request).await {
@@ -695,6 +700,7 @@ pub async fn compact_session(
     model: &str,
     session: &Session,
     config: &CompactionConfig,
+    calls: &CallScope,
 ) -> Result<CompactionResult, String> {
     let msg_count = session.messages.len();
     if msg_count <= config.keep_recent {
@@ -727,7 +733,7 @@ pub async fn compact_session(
     let compacted_count = to_compact.len();
 
     // Stage 1: Try full single-pass summarization
-    match summarize_messages(driver.clone(), model, to_compact, config).await {
+    match summarize_messages(driver.clone(), model, to_compact, config, calls).await {
         Ok(summary) => {
             info!(
                 summary_len = summary.len(),
@@ -749,7 +755,7 @@ pub async fn compact_session(
     }
 
     // Stage 2: Chunked summarization with adaptive ratio
-    match summarize_in_chunks(driver.clone(), model, to_compact, config).await {
+    match summarize_in_chunks(driver.clone(), model, to_compact, config, calls).await {
         Ok(summary) => {
             let chunk_ratio = compute_adaptive_chunk_ratio(to_compact, config);
             let chunk_size = (to_compact.len() as f64 * chunk_ratio).ceil() as usize;
@@ -827,8 +833,9 @@ pub async fn compact_session_with_taint(
     session: &Session,
     config: &CompactionConfig,
     taint_map: &std::collections::BTreeMap<String, Vec<String>>,
+    calls: &CallScope,
 ) -> Result<CompactionResult, String> {
-    let mut result = compact_session(driver, model, session, config).await?;
+    let mut result = compact_session(driver, model, session, config, calls).await?;
     if result.compacted_count > 0 {
         let msg_count = session.messages.len();
         let raw_split = msg_count.saturating_sub(config.keep_recent);
@@ -925,9 +932,15 @@ mod tests {
         };
 
         // With only 2 messages and keep_recent=10, nothing should be compacted
-        let result = compact_session(Arc::new(FakeDriver), "test-model", &session, &config)
-            .await
-            .unwrap();
+        let result = compact_session(
+            Arc::new(FakeDriver),
+            "test-model",
+            &session,
+            &config,
+            &CallScope::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.compacted_count, 0);
         assert_eq!(result.kept_messages.len(), 2);
         assert_eq!(result.chunks_used, 0);
@@ -1013,9 +1026,15 @@ mod tests {
             ..CompactionConfig::default()
         };
 
-        let result = compact_session(Arc::new(FakeDriver), "test-model", &session, &config)
-            .await
-            .unwrap();
+        let result = compact_session(
+            Arc::new(FakeDriver),
+            "test-model",
+            &session,
+            &config,
+            &CallScope::default(),
+        )
+        .await
+        .unwrap();
         assert!(result.compacted_count > 0);
         assert!(result.summary.contains("tools"));
         assert_eq!(result.chunks_used, 1);
@@ -1084,9 +1103,15 @@ mod tests {
             ..CompactionConfig::default()
         };
 
-        let result = compact_session(Arc::new(FakeDriver), "test-model", &session, &config)
-            .await
-            .unwrap();
+        let result = compact_session(
+            Arc::new(FakeDriver),
+            "test-model",
+            &session,
+            &config,
+            &CallScope::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.compacted_count, 90);
         assert_eq!(result.kept_messages.len(), 10);
         assert!(result.summary.contains("Summary"));
@@ -1212,9 +1237,15 @@ mod tests {
             ..CompactionConfig::default()
         };
 
-        let result = compact_session(Arc::new(FailingDriver), "test-model", &session, &config)
-            .await
-            .unwrap();
+        let result = compact_session(
+            Arc::new(FailingDriver),
+            "test-model",
+            &session,
+            &config,
+            &CallScope::default(),
+        )
+        .await
+        .unwrap();
 
         assert!(result.used_fallback, "Should have used fallback");
         assert_eq!(result.chunks_used, 0, "Fallback uses 0 chunks");
@@ -1271,10 +1302,15 @@ mod tests {
             .collect();
         let config = CompactionConfig::default();
 
-        let result =
-            summarize_in_chunks(Arc::new(CountingDriver), "test-model", &messages, &config)
-                .await
-                .unwrap();
+        let result = summarize_in_chunks(
+            Arc::new(CountingDriver),
+            "test-model",
+            &messages,
+            &config,
+            &CallScope::default(),
+        )
+        .await
+        .unwrap();
 
         let calls = CALL_COUNT.load(Ordering::SeqCst);
         // With base_chunk_ratio=0.4, chunk_size = ceil(20*0.4) = 8, so 3 chunks + 1 merge = 4 calls

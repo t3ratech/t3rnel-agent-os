@@ -717,6 +717,7 @@ impl LlmDriver for GeminiDriver {
 
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = format!(
                 "{}/v1beta/models/{}:generateContent?key={}",
                 self.base_url,
@@ -736,6 +737,7 @@ impl LlmDriver for GeminiDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 503 {
                 if attempt < max_retries {
@@ -806,6 +808,7 @@ impl LlmDriver for GeminiDriver {
 
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = format!(
                 "{}/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
                 self.base_url,
@@ -825,6 +828,7 @@ impl LlmDriver for GeminiDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 503 {
                 if attempt < max_retries {
@@ -1384,6 +1388,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let tools = convert_tools(&request);
@@ -1403,6 +1408,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let tools = convert_tools(&request);

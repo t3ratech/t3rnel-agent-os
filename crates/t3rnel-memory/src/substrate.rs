@@ -6,6 +6,7 @@
 use crate::consolidation::ConsolidationEngine;
 use crate::event_store::{EventRecord, EventStore};
 use crate::knowledge::KnowledgeStore;
+use crate::llm_calls::LlmCallStore;
 use crate::migration::run_migrations;
 use crate::semantic::{ProgressiveMemoryDisclosure, SemanticStore};
 use crate::session::{Session, SessionStore};
@@ -36,6 +37,7 @@ pub struct MemorySubstrate {
     sessions: SessionStore,
     consolidation: ConsolidationEngine,
     usage: UsageStore,
+    llm_calls: LlmCallStore,
     events: EventStore,
 }
 
@@ -101,6 +103,7 @@ impl MemorySubstrate {
             knowledge: KnowledgeStore::new(Arc::clone(&shared)),
             sessions: SessionStore::new(Arc::clone(&shared)),
             usage: UsageStore::new(Arc::clone(&shared)),
+            llm_calls: LlmCallStore::start(Arc::clone(&shared)),
             events: EventStore::new(Arc::clone(&shared)),
             consolidation: ConsolidationEngine::new(shared, decay_rate),
         };
@@ -177,6 +180,7 @@ impl MemorySubstrate {
             knowledge: KnowledgeStore::new(Arc::clone(&shared)),
             sessions: SessionStore::new(Arc::clone(&shared)),
             usage: UsageStore::new(Arc::clone(&shared)),
+            llm_calls: LlmCallStore::start(Arc::clone(&shared)),
             events: EventStore::new(Arc::clone(&shared)),
             consolidation: ConsolidationEngine::new(shared, decay_rate),
         })
@@ -185,6 +189,11 @@ impl MemorySubstrate {
     /// Get a reference to the usage store.
     pub fn usage(&self) -> &UsageStore {
         &self.usage
+    }
+
+    /// Get the record of AI call attempts.
+    pub fn llm_calls(&self) -> &LlmCallStore {
+        &self.llm_calls
     }
 
     /// Get the append-only event store used for memory/team projections.

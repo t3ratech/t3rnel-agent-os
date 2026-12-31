@@ -74,6 +74,8 @@ pub struct CompletionRequest {
     pub thinking: Option<t3rnel_types::config::ThinkingConfig>,
     /// Reasoning effort requested by the agent's manifest; sent as-is to providers that accept it.
     pub reasoning_effort: Option<String>,
+    /// Identifies this request in the call record.
+    pub call: crate::call_record::CallContext,
 }
 
 /// A response from an LLM completion.
@@ -187,6 +189,9 @@ pub struct DriverConfig {
     pub provider: String,
     /// API key.
     pub api_key: Option<String>,
+    /// Name of the key above, for the call record. Never the value.
+    #[serde(default)]
+    pub key_name: Option<String>,
     /// Base URL override.
     pub base_url: Option<String>,
     /// Skip interactive permission prompts (Claude Code provider only).
@@ -231,6 +236,7 @@ impl std::fmt::Debug for DriverConfig {
         f.debug_struct("DriverConfig")
             .field("provider", &self.provider)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("key_name", &self.key_name)
             .field("base_url", &self.base_url)
             .field("skip_permissions", &self.skip_permissions)
             .field("subprocess_timeout_secs", &self.subprocess_timeout_secs)
@@ -338,6 +344,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         };
 
         let response = driver.stream(request, tx).await.unwrap();

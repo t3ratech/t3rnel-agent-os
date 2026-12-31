@@ -513,6 +513,7 @@ impl LlmDriver for VertexAIDriver {
 
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = self.build_endpoint(&request.model, false);
             debug!(url = %url, attempt, "Sending Vertex AI request");
 
@@ -527,6 +528,7 @@ impl LlmDriver for VertexAIDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 503 {
                 if attempt < max_retries {
@@ -595,6 +597,7 @@ impl LlmDriver for VertexAIDriver {
 
         let max_retries = 3;
         for attempt in 0..=max_retries {
+            request.call.sending();
             let url = format!("{}?alt=sse", self.build_endpoint(&request.model, true));
             debug!(url = %url, attempt, "Sending Vertex AI streaming request");
 
@@ -609,6 +612,7 @@ impl LlmDriver for VertexAIDriver {
                 .map_err(|e| LlmError::Http(e.to_string()))?;
 
             let status = resp.status().as_u16();
+            request.call.replied(status);
 
             if status == 429 || status == 503 {
                 if attempt < max_retries {

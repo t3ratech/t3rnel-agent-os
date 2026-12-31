@@ -201,6 +201,15 @@ impl FallbackEntry {
             model: model.into(),
         }
     }
+
+    /// The model this entry asks for: its own, or the request's when it has none.
+    fn model_for<'a>(&'a self, request: &'a CompletionRequest) -> &'a str {
+        if self.model.is_empty() {
+            &request.model
+        } else {
+            &self.model
+        }
+    }
 }
 
 /// A driver that wraps multiple LLM drivers and tries each in order.
@@ -309,6 +318,11 @@ impl FallbackDriver {
                             error = %e,
                             "Circuit breaker open, skipping driver"
                         );
+                        request.call.skipped(
+                            &entry.provider,
+                            entry.model_for(&request),
+                            "circuit_open",
+                        );
                         last_error = Some(e);
                         continue;
                     }
@@ -338,6 +352,9 @@ impl FallbackDriver {
                         error = ?e,
                         "Rate limit would be exceeded, trying next fallback"
                     );
+                    request
+                        .call
+                        .skipped(&entry.provider, entry.model_for(&request), "local_limit");
                     last_error = Some(LlmError::RateLimited {
                         retry_after_ms: e.retry_after_ms,
                     });
@@ -346,9 +363,8 @@ impl FallbackDriver {
             }
 
             let mut req = request.clone();
-            if !model_name.is_empty() {
-                req.model = model_name.clone();
-            }
+            req.model = entry.model_for(&request).to_string();
+            req.call.limit_to(self.attempt_timeout);
 
             match tokio::time::timeout(self.attempt_timeout, driver.complete(req)).await {
                 Ok(Ok(response)) => {
@@ -447,6 +463,11 @@ impl FallbackDriver {
                             error = %e,
                             "Circuit breaker open (stream), skipping driver"
                         );
+                        request.call.skipped(
+                            &entry.provider,
+                            entry.model_for(&request),
+                            "circuit_open",
+                        );
                         last_error = Some(e);
                         continue;
                     }
@@ -454,9 +475,8 @@ impl FallbackDriver {
             }
 
             let mut req = request.clone();
-            if !model_name.is_empty() {
-                req.model = model_name.clone();
-            }
+            req.model = entry.model_for(&request).to_string();
+            req.call.limit_to(self.attempt_timeout);
 
             match tokio::time::timeout(self.attempt_timeout, driver.stream(req, tx.clone())).await {
                 Ok(Ok(response)) => {
@@ -519,7 +539,11 @@ impl FallbackDriver {
 
 #[async_trait]
 impl LlmDriver for FallbackDriver {
-    async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse, LlmError> {
+    async fn complete(
+        &self,
+        mut request: CompletionRequest,
+    ) -> Result<CompletionResponse, LlmError> {
+        request.call.limit_to(self.chain_timeout);
         match tokio::time::timeout(self.chain_timeout, self.complete_with_fallbacks(request)).await
         {
             Ok(result) => result,
@@ -532,9 +556,10 @@ impl LlmDriver for FallbackDriver {
 
     async fn stream(
         &self,
-        request: CompletionRequest,
+        mut request: CompletionRequest,
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> Result<CompletionResponse, LlmError> {
+        request.call.limit_to(self.chain_timeout);
         match tokio::time::timeout(self.chain_timeout, self.stream_with_fallbacks(request, tx))
             .await
         {
@@ -567,6 +592,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         }
     }
 
@@ -641,6 +667,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         }
     }
 

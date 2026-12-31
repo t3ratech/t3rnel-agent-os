@@ -1,6 +1,7 @@
 //! T3rnel daemon server — boots the kernel and serves the HTTP API.
 
 use crate::channel_bridge;
+use crate::llm_routes;
 use crate::middleware;
 use crate::rate_limiter;
 use crate::routes::{self, AppState};
@@ -29,7 +30,7 @@ struct KernelLlmCompleter {
 impl t3rnel_runtime::plugin_grpc::LlmCompleter for KernelLlmCompleter {
     async fn complete(
         &self,
-        _plugin_id: &str,
+        plugin_id: &str,
         prompt: &str,
         system: &str,
         _model_class: &str,
@@ -37,7 +38,7 @@ impl t3rnel_runtime::plugin_grpc::LlmCompleter for KernelLlmCompleter {
         max_tokens: u32,
     ) -> Result<(String, u32, u32), String> {
         self.kernel
-            .complete_text_for_plugin(system, prompt, temperature as f32, max_tokens)
+            .complete_text_for_plugin(plugin_id, system, prompt, temperature as f32, max_tokens)
             .await
     }
 }
@@ -898,6 +899,8 @@ pub async fn build_router(
             axum::routing::get(routes::usage_by_model),
         )
         .route("/api/usage/daily", axum::routing::get(routes::usage_daily))
+        .route("/api/llm/calls", axum::routing::get(llm_routes::calls))
+        .route("/api/llm/usage", axum::routing::get(llm_routes::usage))
         // Sentinel — error and security monitoring
         .route(
             "/api/sentinel",

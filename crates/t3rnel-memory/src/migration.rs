@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// Current schema version.
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 
 /// Run all migrations to bring the database up to date.
 pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -94,6 +94,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
 
     if current_version < 18 {
         migrate_v18(conn)?;
+    }
+
+    if current_version < 19 {
+        migrate_v19(conn)?;
     }
 
     set_schema_version(conn, SCHEMA_VERSION)?;
@@ -638,6 +642,59 @@ fn migrate_v18(conn: &Connection) -> Result<(), rusqlite::Error> {
     transaction.commit()
 }
 
+/// Version 19: record every AI call attempt (see `llm_calls`).
+fn migrate_v19(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS llm_calls (
+            id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            attempt INTEGER NOT NULL,
+            ts TEXT NOT NULL,
+            caller_kind TEXT NOT NULL,
+            caller_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            key_name TEXT,
+            requested_model TEXT NOT NULL,
+            model TEXT NOT NULL,
+            served_model TEXT,
+            kind TEXT NOT NULL,
+            status TEXT NOT NULL,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cost_usd REAL,
+            latency_ms INTEGER,
+            error_class TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_llm_calls_ts ON llm_calls(ts);
+        CREATE INDEX IF NOT EXISTS idx_llm_calls_request ON llm_calls(request_id);
+        CREATE TABLE IF NOT EXISTS llm_call_days (
+            day TEXT NOT NULL,
+            caller_kind TEXT NOT NULL,
+            caller_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            key_name TEXT NOT NULL,
+            requested_model TEXT NOT NULL,
+            model TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            status TEXT NOT NULL,
+            calls INTEGER NOT NULL,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cost_usd REAL,
+            PRIMARY KEY (day, caller_kind, caller_id, provider, key_name, requested_model, model,
+                         kind, status)
+        );
+        ",
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO migrations (version, applied_at, description)
+         VALUES (19, datetime('now'), 'Add llm_calls: one row per AI call attempt')",
+        [],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,6 +721,8 @@ mod tests {
         assert!(tables.contains(&"entities".to_string()));
         assert!(tables.contains(&"relations".to_string()));
         assert!(tables.contains(&"approvals".to_string()));
+        assert!(tables.contains(&"llm_calls".to_string()));
+        assert!(tables.contains(&"llm_call_days".to_string()));
         assert!(tables.contains(&"teams".to_string()));
         assert!(tables.contains(&"team_members".to_string()));
         assert!(tables.contains(&"team_tasks".to_string()));

@@ -226,6 +226,7 @@ mod tests {
             system: None,
             thinking: None,
             reasoning_effort: None,
+            call: Default::default(),
         }
     }
 

@@ -15,6 +15,7 @@ pub mod hnsw_lite;
 pub mod http_client;
 pub mod knowledge;
 pub mod lancedb_client;
+pub mod llm_calls;
 pub mod migration;
 pub mod namespace;
 pub mod policy;

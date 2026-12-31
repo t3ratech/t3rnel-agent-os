@@ -14,11 +14,13 @@ use crate::supervisor::Supervisor;
 use crate::triggers::{TriggerEngine, TriggerId, TriggerPattern};
 use crate::workflow::{StepAgent, Workflow, WorkflowEngine, WorkflowId, WorkflowRunId};
 
+use t3rnel_memory::llm_calls::{Caller, CallerKind};
 use t3rnel_memory::MemorySubstrate;
 use t3rnel_runtime::agent_loop::{
     run_agent_loop, run_agent_loop_streaming, strip_provider_prefix, AgentLoopResult,
 };
 use t3rnel_runtime::audit::AuditLog;
+use t3rnel_runtime::call_record::CallScope;
 use t3rnel_runtime::drivers;
 use t3rnel_runtime::kernel_handle::{self, KernelHandle};
 use t3rnel_runtime::llm_driver::{
@@ -1367,16 +1369,14 @@ impl T3rnelKernel {
         // Create LLM driver.
         // For the API key, try: 1) credential resolver (vault → dotenv → env var),
         // 2) provider_api_keys mapping, 3) convention {PROVIDER}_API_KEY.
-        let default_api_key = {
-            let env_var = if !config.default_model.api_key_env.is_empty() {
+        let default_key_env = if !config.default_model.api_key_env.is_empty() {
                 config.default_model.api_key_env.clone()
             } else {
                 config.resolve_api_key_env(&config.default_model.provider)
             };
-            credential_resolver
-                .resolve(&env_var)
-                .map(|z: zeroize::Zeroizing<String>| z.to_string())
-        };
+        let default_api_key = credential_resolver
+            .resolve(&default_key_env)
+            .map(|z: zeroize::Zeroizing<String>| z.to_string());
         let default_provider = config.default_model.provider.clone();
         let default_base_url = config.default_model.base_url.clone().or_else(|| {
             config
@@ -1386,6 +1386,7 @@ impl T3rnelKernel {
         });
         let driver_config = DriverConfig {
             provider: default_provider.clone(),
+            key_name: default_api_key.as_ref().map(|_| default_key_env),
             api_key: default_api_key,
             base_url: normalize_provider_base_url(&default_provider, default_base_url),
             skip_permissions: true,
@@ -1408,6 +1409,7 @@ impl T3rnelKernel {
                 if let Some((provider, model, env_var)) = drivers::detect_available_provider() {
                     let auto_config = DriverConfig {
                         provider: provider.to_string(),
+                        key_name: Some(env_var.to_string()),
                         api_key: credential_resolver
                             .resolve(env_var)
                             .map(|z: zeroize::Zeroizing<String>| z.to_string()),
@@ -1456,18 +1458,17 @@ impl T3rnelKernel {
         }
         if !config.disable_fallback {
             for fb in &config.fallback_providers {
-                let fb_api_key = {
-                    let env_var = if !fb.api_key_env.is_empty() {
+                let fb_key_env = if !fb.api_key_env.is_empty() {
                         fb.api_key_env.clone()
                     } else {
                         config.resolve_api_key_env(&fb.provider)
                     };
-                    credential_resolver
-                        .resolve(&env_var)
-                        .map(|z: zeroize::Zeroizing<String>| z.to_string())
-                };
+                let fb_api_key = credential_resolver
+                    .resolve(&fb_key_env)
+                    .map(|z: zeroize::Zeroizing<String>| z.to_string());
                 let fb_config = DriverConfig {
                     provider: fb.provider.clone(),
+                    key_name: fb_api_key.as_ref().map(|_| fb_key_env),
                     api_key: fb_api_key,
                     base_url: normalize_provider_base_url(
                         &fb.provider,
@@ -2515,12 +2516,17 @@ impl T3rnelKernel {
                 None
             };
             if let Ok(_handle) = tokio::runtime::Handle::try_current() {
+                let call = kernel
+                    .call_scope(CallerKind::Service, "startup-check")
+                    .request(&model);
                 tokio::spawn(async move {
                     match provider_health::probe_model(
                         &provider,
                         &base_url,
                         &model,
                         api_key.as_deref(),
+                        api_key.as_ref().map(|_| api_key_env.as_str()),
+                        &call,
                     )
                     .await
                     {
@@ -2942,10 +2948,16 @@ impl T3rnelKernel {
         .await
     }
 
+    /// Record AI calls under this caller.
+    pub fn call_scope(&self, kind: CallerKind, id: &str) -> CallScope {
+        CallScope::new(self.memory.llm_calls().recorder(), Caller::new(kind, id))
+    }
+
     /// Run a single stateless text completion for a supervised plugin via the
     /// kernel's default LLM driver.
     pub async fn complete_text_for_plugin(
         &self,
+        plugin_id: &str,
         system: &str,
         prompt: &str,
         temperature: f32,
@@ -2958,7 +2970,9 @@ impl T3rnelKernel {
             .as_ref()
             .map(|m| m.model.clone())
             .unwrap_or_else(|| self.config.default_model.model.clone());
+        let calls = self.call_scope(CallerKind::Plugin, plugin_id);
         let req = t3rnel_runtime::llm_driver::CompletionRequest {
+            call: calls.request(&model),
             model,
             messages: vec![t3rnel_types::message::Message::user(prompt)],
             tools: Vec::new(),
@@ -4208,6 +4222,7 @@ impl T3rnelKernel {
                 system: Some(manifest.model.system_prompt.clone()),
                 thinking: None,
                 reasoning_effort: None,
+                call: Default::default(),
             };
             let (complexity, routed_model) = router.select_model(&probe);
             info!(
@@ -4963,7 +4978,12 @@ impl T3rnelKernel {
         // union of its sources' labels — never fewer.
         let taint_map = self.memory.message_taint_map(agent_id).unwrap_or_default();
         let result = t3rnel_runtime::compactor::compact_session_with_taint(
-            driver, &model, &session, &config, &taint_map,
+            driver,
+            &model,
+            &session,
+            &config,
+            &taint_map,
+            &self.call_scope(CallerKind::Agent, &entry.manifest.name),
         )
         .await
         .map_err(|e| KernelError::T3rnel(T3rnelError::Internal(e)))?;
@@ -5498,6 +5518,21 @@ impl T3rnelKernel {
     /// Must be called once after the kernel is wrapped in `Arc`.
     pub fn set_self_handle(self: &Arc<Self>) {
         let _ = self.self_handle.set(self.clone());
+        let kernel = Arc::downgrade(self);
+        self.memory
+            .llm_calls()
+            .recorder()
+            .set_pricing(move |model, input_tokens, output_tokens| {
+                let kernel = kernel.upgrade()?;
+                let catalog = kernel.model_catalog.read().ok()?;
+                catalog.pricing(model)?;
+                Some(MeteringEngine::estimate_cost_with_catalog(
+                    &catalog,
+                    model,
+                    input_tokens,
+                    output_tokens,
+                ))
+            });
     }
 
     // ─── Agent Binding management ──────────────────────────────────────
@@ -6746,6 +6781,11 @@ impl T3rnelKernel {
             }
         }
 
+        let calls = self.memory.llm_calls().recorder();
+        if !calls.flush(std::time::Duration::from_secs(2)) {
+            warn!("Some AI calls may be missing from the call record");
+        }
+
         info!(
             "T3rnel kernel shut down ({} agents preserved)",
             self.registry.list().len()
@@ -6772,6 +6812,13 @@ impl T3rnelKernel {
             .unwrap_or_else(|e| e.into_inner())
             .resolve(key)
             .map(|z| z.to_string())
+    }
+
+    /// Resolve a credential together with its name, for a [`DriverConfig`]. Both are `None` when it is
+    /// not set.
+    fn named_credential(&self, name: &str) -> (Option<String>, Option<String>) {
+        let value = self.resolve_credential(name);
+        (value.as_ref().map(|_| name.to_string()), value)
     }
 
     /// Store a credential in the vault (best-effort — falls through silently if no vault).
@@ -7134,23 +7181,16 @@ impl T3rnelKernel {
         // vault → dotenv → env var chain. This ensures API keys saved at
         // runtime (via dashboard or vault) are picked up immediately.
         let primary = {
-            let api_key = if has_custom_key {
-                manifest
-                    .model
-                    .api_key_env
-                    .as_ref()
-                    .and_then(|env| self.resolve_credential(env))
-            } else if agent_provider == default_provider {
-                if !effective_default.api_key_env.is_empty() {
-                    self.resolve_credential(&effective_default.api_key_env)
-                } else {
-                    let env_var = self.config.resolve_api_key_env(agent_provider);
-                    self.resolve_credential(&env_var)
-                }
+            let key_env = if let Some(env) = &manifest.model.api_key_env {
+                env.clone()
+            } else if agent_provider == default_provider
+                && !effective_default.api_key_env.is_empty()
+            {
+                effective_default.api_key_env.clone()
             } else {
-                let env_var = self.config.resolve_api_key_env(agent_provider);
-                self.resolve_credential(&env_var)
+                self.config.resolve_api_key_env(agent_provider)
             };
+            let (key_name, api_key) = self.named_credential(&key_env);
 
             // Don't inherit default provider's base_url when switching providers.
             // Uses lookup_provider_url() which checks both boot-time config AND the
@@ -7189,6 +7229,7 @@ impl T3rnelKernel {
 
             let driver_config = DriverConfig {
                 provider: agent_provider.clone(),
+                key_name,
                 api_key,
                 base_url,
                 skip_permissions: true,
@@ -7257,22 +7298,23 @@ impl T3rnelKernel {
                     fb.model.clone()
                 };
 
-                let fb_api_key = if let Some(env) = &fb.api_key_env {
-                    self.resolve_credential(env)
+                let fb_key_env = if let Some(env) = &fb.api_key_env {
+                    env.clone()
                 } else if fb_provider == dm.provider && !dm.api_key_env.is_empty() {
-                    self.resolve_credential(&dm.api_key_env)
+                    dm.api_key_env.clone()
                 } else {
                     // Resolve using provider_api_keys / convention for custom providers
-                    let env_var = self.config.resolve_api_key_env(&fb_provider);
-                    self.resolve_credential(&env_var)
+                    self.config.resolve_api_key_env(&fb_provider)
                 };
+                let (key_name, api_key) = self.named_credential(&fb_key_env);
                 // The manifest-fallback "default" sentinel resolves both provider and
                 // model to dm; inherit dm's timeout in that case. Custom-provider
                 // manifest fallbacks have no per-provider config, so leave unset.
                 let resolved_to_default = fb.provider.is_empty() || fb.provider == "default";
                 let config = DriverConfig {
                     provider: fb_provider.clone(),
-                    api_key: fb_api_key,
+                    key_name,
+                    api_key,
                     base_url: normalize_provider_base_url(
                         &fb_provider,
                         fb.base_url
@@ -7312,9 +7354,11 @@ impl T3rnelKernel {
                         .api_key_env
                         .clone()
                         .unwrap_or_else(|| self.config.resolve_api_key_env(&fb.provider));
+                    let (key_name, api_key) = self.named_credential(&env_var);
                     let cfg = DriverConfig {
                         provider: fb.provider.clone(),
-                        api_key: self.resolve_credential(&env_var),
+                        key_name,
+                        api_key,
                         base_url: normalize_provider_base_url(
                             &fb.provider,
                             fb.base_url
@@ -7349,17 +7393,16 @@ impl T3rnelKernel {
             //    `[[fallback_providers]]` (including `subprocess_timeout_secs`) take
             //    effect on the next driver build without a daemon bounce (#1129).
             for fb in effective_fallbacks {
-                let fb_api_key = {
-                    let env_var = if !fb.api_key_env.is_empty() {
+                let fb_key_env = if !fb.api_key_env.is_empty() {
                         fb.api_key_env.clone()
                     } else {
                         self.config.resolve_api_key_env(&fb.provider)
                     };
-                    self.resolve_credential(&env_var)
-                };
+                let (key_name, api_key) = self.named_credential(&fb_key_env);
                 let fb_config = DriverConfig {
                     provider: fb.provider.clone(),
-                    api_key: fb_api_key,
+                    key_name,
+                    api_key,
                     base_url: normalize_provider_base_url(
                         &fb.provider,
                         fb.base_url
@@ -12117,6 +12160,7 @@ system_prompt = "You are a test agent."
     #[tokio::test(flavor = "multi_thread")]
     async fn disable_fallback_keeps_the_same_model_on_another_provider_only() {
         use std::sync::atomic::Ordering::SeqCst;
+        use t3rnel_memory::llm_calls::CallFilter;
         use t3rnel_types::agent::FallbackModel;
 
         let (limited, limited_calls) = stand_in_provider(429, "keys are paused");
@@ -12133,7 +12177,7 @@ system_prompt = "You are a test agent."
             ..KernelConfig::default()
         };
         let kernel = T3rnelKernel::boot_with_config(config).expect("kernel boots");
-        let _key = EnvVarGuard::set("T3RNEL_TEST_PROVIDER_KEY", "test");
+        let _key = EnvVarGuard::set("T3RNEL_TEST_PROVIDER_KEY", "planted-key-value");
 
         let route = |provider: &str, model: &str, url: &str| FallbackModel {
             provider: provider.to_string(),
@@ -12164,6 +12208,9 @@ system_prompt = "You are a test agent."
                 system: None,
                 thinking: None,
                 reasoning_effort: None,
+                call: kernel
+                    .call_scope(CallerKind::Agent, &manifest.name)
+                    .request("locked-model"),
             })
             .await
             .expect("the identical model on another provider answers");
@@ -12179,6 +12226,37 @@ system_prompt = "You are a test agent."
             0,
             "a different model must never be asked"
         );
+
+        let record = kernel.memory.llm_calls();
+        assert!(record.recorder().flush(std::time::Duration::from_secs(10)));
+        let from_agent = CallFilter {
+            caller_id: Some(manifest.name.clone()),
+            ..Default::default()
+        };
+        let calls = record.recent(&from_agent, 100).unwrap();
+        let answered = &calls[0];
+        assert_eq!(answered.status, "ok");
+        assert_eq!(answered.provider, "beta");
+        assert_eq!(
+            answered.key_name.as_deref(),
+            Some("T3RNEL_TEST_PROVIDER_KEY")
+        );
+        // A slow machine can hit the time limit while a refusal is on its way: that row is a timeout.
+        let to_limited: Vec<_> = calls
+            .iter()
+            .filter(|call| call.provider == "alpha")
+            .collect();
+        assert!(
+            to_limited.len() >= limited_calls.load(SeqCst)
+                && to_limited
+                    .iter()
+                    .all(|call| ["rate_limited", "timeout"].contains(&call.status.as_str())),
+            "every request the limited provider saw has its own row: {calls:#?}"
+        );
+        assert!(calls
+            .iter()
+            .all(|call| call.request_id == answered.request_id));
+        assert!(!format!("{calls:?}").contains("planted-key-value"));
         kernel.shutdown();
     }
 }

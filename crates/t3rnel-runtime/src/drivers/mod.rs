@@ -349,6 +349,15 @@ fn provider_defaults(provider: &str) -> Option<ProviderDefaults> {
 /// - `chutes` — Chutes.ai (serverless open-source model inference)
 /// - Any custom provider with `base_url` set uses OpenAI-compatible format
 pub fn create_driver(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmError> {
+    Ok(Arc::new(crate::call_record::RecordedDriver::new(
+        connect(config)?,
+        config.provider.clone(),
+        config.key_name.clone(),
+    )))
+}
+
+/// The provider's own driver, without recording.
+fn connect(config: &DriverConfig) -> Result<Arc<dyn LlmDriver>, LlmError> {
     let provider = config.provider.as_str();
 
     // Anthropic uses a different API format — special case
@@ -829,6 +838,7 @@ mod tests {
             provider: "my-custom-llm".to_string(),
             api_key: Some("test".to_string()),
             base_url: Some("http://localhost:9999/v1".to_string()),
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -842,6 +852,7 @@ mod tests {
             provider: "nonexistent".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -992,6 +1003,7 @@ mod tests {
             provider: "novita".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1010,6 +1022,7 @@ mod tests {
             provider: "novita".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1027,6 +1040,7 @@ mod tests {
             provider: "nvidia".to_string(),
             api_key: None, // picked up from env via provider_defaults
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1046,6 +1060,7 @@ mod tests {
             provider: "nvidia".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1063,6 +1078,7 @@ mod tests {
             provider: "mycustom".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1091,6 +1107,7 @@ mod tests {
             provider: "my-custom-provider".to_string(),
             api_key: Some("explicit-key".to_string()),
             base_url: Some("https://api.example.com/v1".to_string()),
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1119,6 +1136,7 @@ mod tests {
             provider: "azure".to_string(),
             api_key: Some("test-azure-key".to_string()),
             base_url: Some("https://myresource.openai.azure.com/openai/deployments".to_string()),
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1132,6 +1150,7 @@ mod tests {
             provider: "azure".to_string(),
             api_key: None,
             base_url: Some("https://myresource.openai.azure.com/openai/deployments".to_string()),
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1151,6 +1170,7 @@ mod tests {
             provider: "azure".to_string(),
             api_key: Some("test-azure-key".to_string()),
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1170,6 +1190,7 @@ mod tests {
             provider: "azure-openai".to_string(),
             api_key: Some("test-azure-key".to_string()),
             base_url: Some("https://myresource.openai.azure.com/openai/deployments".to_string()),
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1195,6 +1216,7 @@ mod tests {
             provider: "bedrock".to_string(),
             api_key: Some("test-bedrock-api-key".to_string()),
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1214,6 +1236,7 @@ mod tests {
             provider: "claude-code".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1229,6 +1252,7 @@ mod tests {
             provider: "claude-code".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: Some(480),
         };
@@ -1249,6 +1273,7 @@ mod tests {
             provider: "claude-code".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: Some(120),
         };
@@ -1268,6 +1293,7 @@ mod tests {
             provider: "claude-code".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: Some(420),
         };
@@ -1358,6 +1384,7 @@ mod tests {
             provider: "ollama".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
@@ -1382,6 +1409,7 @@ mod tests {
             provider: "lmstudio".to_string(),
             api_key: None,
             base_url: None,
+            key_name: None,
             skip_permissions: true,
             subprocess_timeout_secs: None,
         };
