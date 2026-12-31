@@ -60,8 +60,8 @@
   transform: scale(1.05);
 }
 
-[data-theme="light"] .sidebar-logo img,
-[data-theme="light"] .message-avatar img {
+/* The mark is white: turn it dark on the light theme wherever it is shown. */
+[data-theme="light"] img[src="/logo.png"] {
   filter: invert(1);
 }
 
