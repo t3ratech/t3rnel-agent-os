@@ -151,8 +151,35 @@ impl Queue {
         self.store.get(id).await
     }
 
+    /// Due records in the order they go out: posts a person asked for, then promotion, then
+    /// organic material, and the oldest first within each. An account may have one slot a day, so
+    /// the order decides what is published at all.
     pub async fn due(&self) -> SocialResult<Vec<DestinationRecord>> {
-        self.store.list_due(Utc::now()).await
+        let mut records = self.store.list_due(Utc::now()).await?;
+        records.sort_by_key(|r| {
+            let rank = match r.class {
+                PostClass::Manual | PostClass::Reply => 0,
+                PostClass::Promo => 1,
+                PostClass::OrganicMaterial => 2,
+            };
+            (rank, r.created_at)
+        });
+        Ok(records)
+    }
+
+    /// Posts of this account that are accepted but not out yet.
+    pub async fn waiting_for_account(&self, account_id: &str) -> SocialResult<u32> {
+        let records = self.store.list_by_account(account_id).await?;
+        Ok(records
+            .iter()
+            .filter(|r| matches!(r.state, DestinationState::Queued | DestinationState::Waiting))
+            .count() as u32)
+    }
+
+    /// Leave a refused record alone until the refusal can have ended.
+    pub async fn postpone(&self, id: &str, wait: std::time::Duration) -> SocialResult<DestinationRecord> {
+        let wait = chrono::Duration::from_std(wait).map_err(|e| SocialError::Internal(e.to_string()))?;
+        self.update(id, |r| r.scheduled_for = Some(Utc::now() + wait)).await
     }
 
     /// Every record for one account created at or after `since` — the history
@@ -257,6 +284,33 @@ mod tests {
             .await
             .unwrap();
         assert!(q.due().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn due_posts_come_out_in_a_known_order() {
+        let q = Queue::new(Arc::new(MemoryStore::new()));
+        for (hash, class) in [
+            ("organic-old", PostClass::OrganicMaterial),
+            ("promo-old", PostClass::Promo),
+            ("organic-new", PostClass::OrganicMaterial),
+            ("manual", PostClass::Manual),
+            ("promo-new", PostClass::Promo),
+        ] {
+            q.enqueue(hash, "a", "x", class, None, None).await.unwrap();
+        }
+        let order: Vec<String> = q.due().await.unwrap().into_iter().map(|r| r.content_hash).collect();
+        assert_eq!(order, ["manual", "promo-old", "promo-new", "organic-old", "organic-new"]);
+    }
+
+    #[tokio::test]
+    async fn waiting_counts_only_this_accounts_unsent_posts() {
+        let q = Queue::new(Arc::new(MemoryStore::new()));
+        let later = Some(Utc::now() + chrono::Duration::hours(1));
+        q.enqueue("1", "a", "x", PostClass::Promo, later, None).await.unwrap();
+        q.enqueue("2", "b", "x", PostClass::Promo, None, None).await.unwrap();
+        let sent = q.enqueue("3", "a", "x", PostClass::Promo, None, None).await.unwrap();
+        q.record_attempt(&sent.id, "p", AttemptOutcome::Published, None, None).await.unwrap();
+        assert_eq!(q.waiting_for_account("a").await.unwrap(), 1);
     }
 
     #[tokio::test]

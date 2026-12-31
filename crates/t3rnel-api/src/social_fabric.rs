@@ -1017,9 +1017,13 @@ impl SocialPort for SocialFabric {
             .read()
             .await
             .budget_remaining(&account, class);
+        // What is already queued takes the next slots, so a planner that asks first never piles
+        // posts onto an account faster than they can go out.
+        let waiting = self.queue.waiting_for_account(&account.id).await.map_err(|e| e.to_string())?;
         Ok(json!({
-            "account_daily_remaining": view.account_daily_remaining,
-            "class_daily_remaining": view.class_daily_remaining,
+            "account_daily_remaining": view.account_daily_remaining.saturating_sub(waiting),
+            "class_daily_remaining": view.class_daily_remaining.map(|left| left.saturating_sub(waiting)),
+            "waiting": waiting,
             "paused": view.paused,
         })
         .to_string())

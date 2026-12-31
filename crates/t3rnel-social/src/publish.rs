@@ -333,6 +333,11 @@ impl Publisher {
                         Some(format!("{refusal:?}")),
                     )
                     .await?;
+                // The ledger knows when the gap ends: asking every few minutes until then would
+                // send the text through the sentinel each time.
+                if let Refusal::Spacing { retry_after } = &refusal {
+                    self.queue.postpone(destination_id, *retry_after).await?;
+                }
                 // Budget refusals are account-wide truths — trying the next
                 // provider cannot help (spacing/caps are per-account). Only
                 // provider-scoped refusals (quota, circuit) fail over.
@@ -902,6 +907,27 @@ mod tests {
         let rec = pub_.publish(request()).await.unwrap();
         assert_eq!(rec.state, DestinationState::Queued); // refused → requeued
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_post_inside_the_gap_is_tried_again_when_the_gap_ends_and_not_before() {
+        let (pub_, registry, ledger, calls) = harness();
+        registry.register(Arc::new(StubProvider {
+            id: "stub",
+            platforms: &["x"],
+            calls: calls.clone(),
+            behavior: StubBehavior::PublishOk,
+        }));
+        let day = std::time::Duration::from_secs(86_400);
+        let policy = t3rnel_types::social::AccountPolicy { global_gap: day, ..Default::default() };
+        ledger.write().await.register_account(&account(), policy);
+        assert_eq!(pub_.publish(request()).await.unwrap().state, DestinationState::Published);
+        let second = PublishRequest { content_hash: "h2".into(), ..request() };
+        let held = pub_.publish(second).await.unwrap();
+        assert_eq!(held.state, DestinationState::Queued);
+        let wait = held.scheduled_for.unwrap() - chrono::Utc::now();
+        assert!(wait > chrono::Duration::hours(23), "tried again in {wait}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     fn harness_with_gate(
