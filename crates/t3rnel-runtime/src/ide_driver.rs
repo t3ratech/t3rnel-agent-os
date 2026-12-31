@@ -534,11 +534,7 @@ impl AntigravityIdeDriver {
     }
 
     fn endpoint(&self, path: &str) -> String {
-        format!(
-            "{}{path}?key={}",
-            self.config.base_url,
-            self.api_key().unwrap_or_default()
-        )
+        format!("{}{path}", self.config.base_url)
     }
 
     async fn post_json(&self, path: &str, body: Value) -> Result<Value, IdeDriverError> {
@@ -546,6 +542,7 @@ impl AntigravityIdeDriver {
         let resp = self
             .client
             .post(&url)
+            .header("x-goog-api-key", self.api_key().unwrap_or_default())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .json(&body)
             .send()
@@ -566,6 +563,7 @@ impl AntigravityIdeDriver {
         let resp = self
             .client
             .get(&url)
+            .header("x-goog-api-key", self.api_key().unwrap_or_default())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .send()
             .await?;

@@ -29,7 +29,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::Sha512;
 use zeroize::Zeroizing;
 
 use crate::plugin_vault::{BrokerError, VaultBroker};
@@ -42,7 +42,9 @@ const MAX_TTL_SECS: u64 = 3600;
 const EXPIRY_SKEW_SECS: i64 = 30;
 
 const VAULT_PREFIX: &str = "oauth:";
-const REF_PREFIX: &str = "authref:v2:";
+// A reference is signed with a key made for this process, so none outlives a
+// restart and there is no older format to keep accepting.
+const REF_PREFIX: &str = "authref:v3:";
 /// Deadline for a token-endpoint refresh.
 const REFRESH_TIMEOUT_SECS: u64 = 20;
 
@@ -181,12 +183,12 @@ impl ScopedTokenService {
     }
 
     /// MAC over everything a reference asserts.
-    fn mac(&self, provider: &str, scopes_b64: &str, exp: i64) -> Hmac<Sha256> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.ref_key.as_slice())
+    fn mac(&self, provider: &str, scopes_b64: &str, exp: i64) -> Hmac<Sha512> {
+        let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(self.ref_key.as_slice())
             .expect("hmac accepts any key length");
         mac.update(
             format!(
-                "authref-v2|{provider}|{scopes_b64}|{exp}|{}",
+                "authref-v3|{provider}|{scopes_b64}|{exp}|{}",
                 self.plugin_id
             )
             .as_bytes(),
@@ -722,7 +724,7 @@ mod tests {
             .issue("google", &["scope:a".to_string()], Some(120))
             .await
             .unwrap();
-        assert!(g.token_ref.starts_with("authref:v2:google:"));
+        assert!(g.token_ref.starts_with("authref:v3:google:"));
         assert_eq!(g.token_type, "Bearer");
         assert_eq!(g.scopes, vec!["scope:a"]);
         // No token material in the plugin-facing grant.
@@ -815,7 +817,7 @@ mod tests {
         svc.store_grant("google", grant(&["s"], Some(3600)))
             .unwrap();
         assert!(matches!(
-            svc.resolve("authref:v2:bad").await,
+            svc.resolve("authref:v3:bad").await,
             Err(AuthError::BadRef)
         ));
         assert!(matches!(
@@ -823,7 +825,7 @@ mod tests {
             Err(AuthError::BadRef)
         ));
         // Forge an expired ref.
-        let expired = "authref:v2:google:eA:1:org.test.auth:00".to_string();
+        let expired = "authref:v3:google:eA:1:org.test.auth:00".to_string();
         assert!(matches!(
             svc.resolve(&expired).await,
             Err(AuthError::BadRef)
@@ -834,7 +836,7 @@ mod tests {
     /// Swap one `:`-separated field of a reference.
     fn tamper(token_ref: &str, field: usize, value: &str) -> String {
         let mut parts: Vec<String> = token_ref.split(':').map(String::from).collect();
-        parts[field + 2] = value.to_string(); // skip "authref", "v2"
+        parts[field + 2] = value.to_string(); // skip "authref", "v3"
         parts.join(":")
     }
 
@@ -859,7 +861,7 @@ mod tests {
             ("another provider", tamper(&g.token_ref, 0, "github")),
             ("another plugin", tamper(&g.token_ref, 3, "org.evil.plugin")),
             ("no mac", tamper(&g.token_ref, 4, "")),
-            ("wrong mac", tamper(&g.token_ref, 4, &"ab".repeat(32))),
+            ("wrong mac", tamper(&g.token_ref, 4, &"ab".repeat(64))),
         ] {
             assert!(
                 matches!(svc.resolve(&forged).await, Err(AuthError::BadRef)),
@@ -868,8 +870,8 @@ mod tests {
         }
         // A reference built from scratch, in the exact format, without the key.
         let scratch = format!(
-            "authref:v2:google:{wider}:{far}:org.test.auth:{}",
-            "00".repeat(32)
+            "authref:v3:google:{wider}:{far}:org.test.auth:{}",
+            "00".repeat(64)
         );
         assert!(matches!(
             svc.resolve(&scratch).await,

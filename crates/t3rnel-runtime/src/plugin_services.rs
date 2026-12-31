@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 
 use crate::plugin_storage::{PluginStorage, StorageError};
 
@@ -380,7 +380,7 @@ impl ApprovalRequest {
 
     /// Hash of one capability call. The NUL separator keeps `("a", "bc")` and `("ab", "c")` apart.
     pub fn hash_action(capability: &str, action: &str) -> String {
-        let mut h = Sha256::new();
+        let mut h = Sha512::new();
         h.update(capability.as_bytes());
         h.update([0u8]);
         h.update(action.as_bytes());

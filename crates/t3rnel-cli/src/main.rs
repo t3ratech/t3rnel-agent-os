@@ -1668,6 +1668,18 @@ decay_rate = 0.05
     }
 }
 
+/// Stack of each daemon thread. An agent turn is one very deep future: with the
+/// default 2 MiB a busy fallback or tool chain overflowed a worker, which aborts
+/// the whole daemon (ISSUE-230, ISSUE-384).
+const DAEMON_THREAD_STACK: usize = 8 * 1024 * 1024;
+
+fn daemon_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(DAEMON_THREAD_STACK)
+        .enable_all()
+        .build()
+}
+
 fn cmd_start(config: Option<PathBuf>, yolo: bool, swarm: bool, port: Option<u16>) {
     let mut kernel_config = t3rnel_kernel::config::load_config(config.as_deref());
     if let Some(port) = port {
@@ -1700,7 +1712,7 @@ fn cmd_start(config: Option<PathBuf>, yolo: bool, swarm: bool, port: Option<u16>
     }
     let boot_timeout = std::time::Duration::from_secs(kernel_config.heartbeat.boot_timeout_secs);
 
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = daemon_runtime().unwrap();
     let runtime_handle = rt.handle().clone();
     let (boot_tx, boot_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -5000,9 +5012,8 @@ pub(crate) fn test_api_key(provider: &str, env_var: &str) -> bool {
             .bearer_auth(&key)
             .send(),
         "gemini" | "google" => client
-            .get(format!(
-                "https://generativelanguage.googleapis.com/v1beta/models?key={key}"
-            ))
+            .get("https://generativelanguage.googleapis.com/v1beta/models")
+            .header("x-goog-api-key", &key)
             .send(),
         "deepseek" => client
             .get("https://api.deepseek.com/models")
@@ -7399,6 +7410,24 @@ fn remove_self_binary(exe_path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_daemon_worker_survives_a_deep_turn() {
+        fn use_stack(frames: usize) -> usize {
+            let mut frame = [1u8; 16 * 1024];
+            // By reference: passing the array by value doubles each frame in a debug build.
+            std::hint::black_box(&mut frame);
+            let below = if frames == 0 {
+                0
+            } else {
+                use_stack(frames - 1)
+            };
+            below + frame[frames % frame.len()] as usize
+        }
+        // 4 MiB of frames: twice what a default worker has.
+        let runtime = super::daemon_runtime().unwrap();
+        let used = runtime.block_on(async { tokio::spawn(async { use_stack(256) }).await });
+        assert_eq!(used.unwrap(), 257);
+    }
 
     // --- Doctor command unit tests ---
 

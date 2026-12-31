@@ -9,7 +9,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
@@ -73,9 +73,10 @@ pub struct PendingAction {
     pub decided_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub wa_message_id: Option<String>,
-    /// SHA-256 (hex) of the exact action this ask authorises — capability +
-    /// arguments. Buttons carry its first 8 hex chars; a click whose hash does
-    /// not match decides nothing (comms spec §7.2/§7.3).
+    /// Hash (hex, algorithm in `hash_alg`) of the exact action this ask
+    /// authorises — capability + arguments. Buttons carry its first 8 hex
+    /// chars; a click whose hash does not match decides nothing (comms spec
+    /// §7.2/§7.3).
     #[serde(default)]
     pub action_hash: Option<String>,
     /// Plugin/agent id that raised the ask. Never allowed to be the resolver
@@ -96,7 +97,14 @@ pub struct PendingAction {
     /// Hash of the policy in force when the ask was raised, for audit.
     #[serde(default)]
     pub policy_snapshot_hash: Option<String>,
+    /// Algorithm of `action_hash` and `policy_snapshot_hash`. Records written
+    /// before it was noted have none: theirs are SHA-256.
+    #[serde(default)]
+    pub hash_alg: Option<String>,
 }
+
+/// The algorithm new records are hashed with.
+pub const HASH_ALG: &str = "sha512";
 
 #[derive(Debug, Default)]
 pub struct PendingStore {
@@ -412,7 +420,7 @@ pub fn action_hash_for(
         "callback": callback.unwrap_or(""),
         "agent": agent.unwrap_or(""),
     });
-    let mut h = Sha256::new();
+    let mut h = Sha512::new();
     h.update(canonical.to_string().as_bytes());
     hex::encode(h.finalize())
 }
@@ -421,7 +429,7 @@ pub fn action_hash_for(
 /// policy). Stored on the record so a decision can be audited against the
 /// policy that was in force when the ask was raised.
 pub fn policy_snapshot_hash(operators: &serde_json::Value, guest_policy: &str) -> String {
-    let mut h = Sha256::new();
+    let mut h = Sha512::new();
     h.update(guest_policy.as_bytes());
     h.update(operators.to_string().as_bytes());
     hex::encode(h.finalize())
@@ -467,6 +475,7 @@ pub fn create_pending(req: CreatePendingRequest) -> PendingAction {
         surface: None,
         shown_message_ref: None,
         policy_snapshot_hash: req.policy_snapshot_hash,
+        hash_alg: Some(HASH_ALG.to_string()),
     });
     fire_delivery_hook(&item);
     item
@@ -596,6 +605,7 @@ mod tests {
             surface: None,
             shown_message_ref: None,
             policy_snapshot_hash: None,
+            hash_alg: None,
         }
     }
 
@@ -648,6 +658,19 @@ mod tests {
     }
 
     #[test]
+    fn asks_are_hashed_with_sha512_and_older_records_still_load() {
+        let raised = action_hash_for(&PendingKind::Approval, "s", None, None, None);
+        assert_eq!(raised.len(), 128);
+        assert_eq!(policy_snapshot_hash(&serde_json::json!({}), "deny").len(), 128);
+        let mut record = serde_json::to_value(item("s", None)).unwrap();
+        record.as_object_mut().unwrap().remove("hash_alg");
+        record["action_hash"] = serde_json::json!("ab".repeat(32));
+        let old: PendingAction = serde_json::from_value(record).unwrap();
+        assert_eq!(old.hash_alg, None);
+        assert_eq!(old.action_hash.unwrap().len(), 64);
+    }
+
+    #[test]
     fn action_hash_is_stable_and_covers_the_exact_action() {
         let h1 = action_hash_for(
             &PendingKind::Approval,
@@ -664,7 +687,7 @@ mod tests {
             Some("agent-x"),
         );
         assert_eq!(h1, h2);
-        assert_eq!(h1.len(), 64);
+        assert_eq!(h1.len(), 128);
         // Any change to what approving does changes the hash.
         for changed in [
             action_hash_for(&PendingKind::Approval, "deploy v1.3", Some("detail-1"), Some("cb"), Some("agent-x")),

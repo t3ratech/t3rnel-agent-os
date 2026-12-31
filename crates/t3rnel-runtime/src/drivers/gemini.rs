@@ -719,10 +719,8 @@ impl LlmDriver for GeminiDriver {
         for attempt in 0..=max_retries {
             request.call.sending();
             let url = format!(
-                "{}/v1beta/models/{}:generateContent?key={}",
-                self.base_url,
-                request.model,
-                self.api_key.as_str()
+                "{}/v1beta/models/{}:generateContent",
+                self.base_url, request.model
             );
             debug!(url = %url, attempt, "Sending Gemini API request");
 
@@ -807,10 +805,8 @@ impl LlmDriver for GeminiDriver {
         for attempt in 0..=max_retries {
             request.call.sending();
             let url = format!(
-                "{}/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-                self.base_url,
-                request.model,
-                self.api_key.as_str()
+                "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+                self.base_url, request.model
             );
             debug!(url = %url, attempt, "Sending Gemini streaming request");
 

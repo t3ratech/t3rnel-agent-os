@@ -3093,6 +3093,11 @@ fn as_string_or(v: &serde_json::Value, default: &str) -> String {
 
 /// Path for the source health table — survives daemon restarts.
 fn source_health_path() -> PathBuf {
+    research_home().join("research").join("source-health.json")
+}
+
+#[cfg(not(test))]
+fn research_home() -> PathBuf {
     std::env::var("T3RNEL_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -3100,8 +3105,13 @@ fn source_health_path() -> PathBuf {
                 .map(|h| PathBuf::from(h).join(".t3rnel"))
                 .unwrap_or_else(|_| PathBuf::from("."))
         })
-        .join("research")
-        .join("source-health.json")
+}
+
+/// Tests record sources and routes too, and must never do it in the operator's
+/// research data (ISSUE-174: made-up sources ended up in the coverage figures).
+#[cfg(test)]
+fn research_home() -> PathBuf {
+    std::env::temp_dir().join(format!("t3rnel-test-home-{}", std::process::id()))
 }
 
 // ---------------------------------------------------------------------------
@@ -7139,6 +7149,13 @@ mod secret_file_guard_tests {
 #[cfg(test)]
 mod web_access_plan_tests {
     use super::*;
+
+    #[test]
+    fn tests_keep_their_research_data_out_of_the_real_home() {
+        for path in [source_health_path(), access_plan_path()] {
+            assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        }
+    }
 
     /// A host nobody has visited is reported as unknown, and no request is made.
     ///

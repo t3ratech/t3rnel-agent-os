@@ -18,7 +18,7 @@
 //! - **Statistics snapshot**: exposes internal state for debugging and API.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::collections::{HashMap, HashSet};
 
 /// Tools that are expected to be polled repeatedly.
@@ -497,9 +497,9 @@ impl LoopGuard {
         0
     }
 
-    /// Compute a SHA-256 hash of the tool name and parameters.
+    /// Compute a SHA-512 hash of the tool name and parameters.
     pub fn compute_hash(tool_name: &str, params: &serde_json::Value) -> String {
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha512::new();
         hasher.update(tool_name.as_bytes());
         hasher.update(b"|");
         // Serialize params deterministically (serde_json sorts object keys)
@@ -508,12 +508,12 @@ impl LoopGuard {
         hex::encode(hasher.finalize())
     }
 
-    /// Compute a SHA-256 hash of the tool name, parameters, AND result.
+    /// Compute a SHA-512 hash of the tool name, parameters, AND result.
     ///
     /// Result is truncated to 1000 chars to avoid hashing huge outputs
     /// while still catching identical short results.
     fn compute_outcome_hash(tool_name: &str, params: &serde_json::Value, result: &str) -> String {
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha512::new();
         hasher.update(tool_name.as_bytes());
         hasher.update(b"|");
         let params_str = serde_json::to_string(params).unwrap_or_default();

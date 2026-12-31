@@ -80,6 +80,10 @@ pub struct MediaConfig {
     pub max_concurrency: usize,
     /// Preferred image description provider (auto-detect if None).
     pub image_provider: Option<String>,
+    /// Address the vision calls go to instead of the provider's own, for a
+    /// local or proxied service. Set `image_provider` with it.
+    #[serde(default)]
+    pub vision_base_url: Option<String>,
     /// Preferred audio transcription provider (auto-detect if None).
     pub audio_provider: Option<String>,
     /// Optional override for the audio transcription endpoint base URL.
@@ -174,6 +178,7 @@ impl Default for MediaConfig {
             video_description: false,
             max_concurrency: 2,
             image_provider: None,
+            vision_base_url: None,
             audio_provider: None,
             audio_base_url: None,
             tts_openai_base_url: None,

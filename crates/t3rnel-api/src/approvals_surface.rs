@@ -442,6 +442,7 @@ mod tests {
             surface: None,
             shown_message_ref: None,
             policy_snapshot_hash: None,
+            hash_alg: None,
         };
         let r = receipt_text(&item);
         assert!(r.starts_with("❌ Rejected by api"), "{r}");
@@ -496,6 +497,7 @@ mod tests {
             surface: None,
             shown_message_ref: None,
             policy_snapshot_hash: None,
+            hash_alg: None,
         };
         let blocks = approval_blocks(&item);
         let actions = blocks
