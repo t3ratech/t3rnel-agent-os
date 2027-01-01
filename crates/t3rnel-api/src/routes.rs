@@ -4854,15 +4854,7 @@ pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     // std::sync::Mutex<Connection> on a tokio worker thread.  This prevents
     // the health probe from starving the async runtime when the agent loop
     // is holding the database lock for session saves.
-    let memory = state.kernel.memory.clone();
-    let db_ok = tokio::task::spawn_blocking(move || {
-        let shared_id = t3rnel_types::agent::AgentId(uuid::Uuid::from_bytes([
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-        ]));
-        memory.structured_get(shared_id, "__health_check__").is_ok()
-    })
-    .await
-    .unwrap_or(false);
+    let db_ok = database_answers(&state).await;
 
     let status = if db_ok { "ok" } else { "degraded" };
 
@@ -4872,19 +4864,32 @@ pub async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     }))
 }
 
-/// GET /api/health/detail — Full health diagnostics (requires auth).
-pub async fn health_detail(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let health = state.kernel.supervisor.health();
+/// How long a health check waits for the database before it answers "degraded".
+const HEALTH_DB_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+async fn database_answers(state: &Arc<AppState>) -> bool {
     let memory = state.kernel.memory.clone();
-    let db_ok = tokio::task::spawn_blocking(move || {
+    answers_within(HEALTH_DB_WAIT, move || {
         let shared_id = t3rnel_types::agent::AgentId(uuid::Uuid::from_bytes([
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
         ]));
         memory.structured_get(shared_id, "__health_check__").is_ok()
     })
     .await
-    .unwrap_or(false);
+}
+
+/// Runs a blocking probe off the async workers and stops waiting after `limit`: a long save
+/// holds the database lock, and a health check that waits for it looks like a dead daemon
+/// (ISSUE-985).
+async fn answers_within(limit: std::time::Duration, probe: impl FnOnce() -> bool + Send + 'static) -> bool {
+    matches!(tokio::time::timeout(limit, tokio::task::spawn_blocking(probe)).await, Ok(Ok(true)))
+}
+
+/// GET /api/health/detail — Full health diagnostics (requires auth).
+pub async fn health_detail(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let health = state.kernel.supervisor.health();
+
+    let db_ok = database_answers(&state).await;
 
     let mut config_warnings = state.kernel.config.validate();
     // Dev mode is a loud, persistent warning on every diagnostics surface.
@@ -19583,5 +19588,21 @@ mod uninstall_agent_tests {
             home.join("escape").is_dir(),
             "sibling dir outside agents/ must NOT be deleted"
         );
+    }
+}
+
+#[cfg(test)]
+mod health_probe_tests {
+    #[tokio::test]
+    async fn a_busy_database_does_not_hold_the_health_check() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        let answered = super::answers_within(std::time::Duration::from_millis(100), move || {
+            held.recv().is_ok()
+        })
+        .await;
+        assert!(!answered && started.elapsed() < std::time::Duration::from_secs(2));
+        drop(release);
+        assert!(super::answers_within(std::time::Duration::from_secs(2), || true).await);
     }
 }
