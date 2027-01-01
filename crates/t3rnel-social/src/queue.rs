@@ -195,6 +195,29 @@ impl Queue {
         Ok(records)
     }
 
+    /// Every post that went, or may have gone, to a platform since `since`, oldest first, with when
+    /// and through which provider.
+    pub async fn sent_since(
+        &self,
+        since: chrono::DateTime<Utc>,
+    ) -> SocialResult<Vec<(chrono::DateTime<Utc>, String, DestinationRecord)>> {
+        let mut sent = Vec::new();
+        for state in [DestinationState::Published, DestinationState::Unconfirmed, DestinationState::InFlight] {
+            for record in self.store.list_by_state(state).await? {
+                let last = record.attempt_chain.iter().rev().find(|a| {
+                    matches!(a.outcome, AttemptOutcome::Published | AttemptOutcome::Accepted | AttemptOutcome::Unconfirmed)
+                });
+                if let Some((at, provider)) = last.map(|a| (a.started_at, a.provider.clone())) {
+                    if at >= since {
+                        sent.push((at, provider, record));
+                    }
+                }
+            }
+        }
+        sent.sort_by_key(|(at, ..)| *at);
+        Ok(sent)
+    }
+
     pub async fn unconfirmed(&self) -> SocialResult<Vec<DestinationRecord>> {
         self.store.list_by_state(DestinationState::Unconfirmed).await
     }

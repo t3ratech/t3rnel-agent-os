@@ -699,6 +699,11 @@ post {post_id} on {platform} as {account_id}")
         const RECONCILE_INTERVAL: Duration = Duration::from_secs(15 * 60);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut last_reconcile = std::time::Instant::now() - RECONCILE_INTERVAL;
+        // Before the first due post: a restart must not forget today's gaps and caps.
+        if let Err(e) = self.publisher.restore_ledger().await {
+            tracing::error!(error = %e, "social scheduler: not started, today's posts cannot be read");
+            return;
+        }
         loop {
             tick.tick().await;
             let records = match self.queue.due().await {

@@ -135,6 +135,16 @@ impl Publisher {
         self
     }
 
+    /// Refill the ledger from what the queue says went out in the last day. Call once at start.
+    pub async fn restore_ledger(&self) -> SocialResult<()> {
+        let sent = self.queue.sent_since(chrono::Utc::now() - chrono::Duration::hours(24)).await?;
+        let mut ledger = self.ledger.write().await;
+        for (at, provider, record) in sent {
+            ledger.restore(&record.account_id, &provider, record.class, at);
+        }
+        Ok(())
+    }
+
     /// Show a failed call to the ledger; halt the account when it signals a block
     /// risk, and tell the hook.
     async fn note_failure(&self, account_id: &str, error: &SocialError, allow_cooling: bool) {
@@ -304,6 +314,8 @@ impl Publisher {
         // post moves to the next candidate; once a provider returns
         // `Accepted`, its pending chain owns the outcome.
         let mut last_error = String::new();
+        // Whether a provider was called, and whether any call might have posted.
+        let (mut called, mut may_have_posted) = (false, false);
         for provider in candidates {
             if !provider.accepts(&request.content) {
                 last_error = format!("{} cannot carry this media", provider.identifier());
@@ -462,6 +474,14 @@ impl Publisher {
                     }
                     let mut ledger = self.ledger.write().await;
                     ledger.record_outcome(provider.identifier(), false);
+                    // A call that certainly posted nothing gives the account's slot back, or the next
+                    // provider is refused for spacing and every queued post waits a gap for nothing.
+                    called = true;
+                    if posted_nothing(&error) {
+                        ledger.release(&request.account.id, provider.identifier());
+                    } else {
+                        may_have_posted = true;
+                    }
                     drop(ledger);
                     // A sign of a platform block stops the account here, before
                     // another provider or another post is tried against it.
@@ -474,9 +494,8 @@ impl Publisher {
                     };
                     // Credential and rate errors are provider-scoped; anything
                     // else may be content-shaped and fail identically
-                    // everywhere — but trying the next provider costs one
-                    // budget slot already spent, so continue only for
-                    // clearly transport-scoped failures.
+                    // everywhere, so continue only for clearly
+                    // transport-scoped failures.
                     let halted = self.ledger.read().await.halted(&request.account.id).is_some();
                     if halted || !is_failover_worthy(&error) {
                         return self
@@ -505,6 +524,19 @@ impl Publisher {
             }
         }
 
+        // Every provider turned it away without posting: keep it and try later, never lose it.
+        if called && !may_have_posted {
+            self.queue
+                .record_attempt(
+                    destination_id,
+                    "all",
+                    AttemptOutcome::Refused,
+                    None,
+                    Some(format!("no provider could take it; last: {last_error}")),
+                )
+                .await?;
+            return self.queue.postpone(destination_id, HELD_FOR).await;
+        }
         self.queue
             .record_attempt(
                 destination_id,
@@ -702,6 +734,23 @@ impl Publisher {
 /// Errors worth trying the next provider for: transport-scoped failures
 /// where another provider might succeed. Content/auth-shape errors fail
 /// identically everywhere.
+/// How long a post that no provider would take waits before the next try.
+const HELD_FOR: std::time::Duration = std::time::Duration::from_secs(6 * 3_600);
+
+/// The errors that prove nothing reached the platform. A transport or platform error does not.
+fn posted_nothing(error: &SocialError) -> bool {
+    matches!(
+        error,
+        SocialError::NotSent(_)
+            | SocialError::InvalidMedia(_)
+            | SocialError::RateLimited(_)
+            | SocialError::TokenExpired
+            | SocialError::AuthFailed(_)
+            | SocialError::MissingCredential(_, _)
+            | SocialError::ProviderUnavailable(_)
+    )
+}
+
 fn is_failover_worthy(error: &SocialError) -> bool {
     matches!(
         error,
@@ -733,6 +782,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum StubBehavior {
         PublishOk,
+        /// The plan is used up: the call is refused and nothing is posted.
+        OutOfQuota,
     }
 
     #[async_trait::async_trait]
@@ -746,6 +797,7 @@ mod tests {
         async fn publish(&self, _: &SocialAccount, _: &Credential, _: PostContent) -> SocialResult<PublishOutcome> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             match self.behavior {
+                StubBehavior::OutOfQuota => Err(SocialError::ProviderUnavailable("plan used up".into())),
                 StubBehavior::PublishOk => Ok(PublishOutcome::Published(PostResult {
                     platform_post_id: "p1".into(),
                     platform_url: "https://example.com/p/1".into(),
@@ -927,6 +979,62 @@ mod tests {
         assert_eq!(held.state, DestinationState::Queued);
         let wait = held.scheduled_for.unwrap() - chrono::Utc::now();
         assert!(wait > chrono::Duration::hours(23), "tried again in {wait}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn once_a_day() -> t3rnel_types::social::AccountPolicy {
+        t3rnel_types::social::AccountPolicy { global_gap: std::time::Duration::from_secs(86_400), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_posted_nothing_leaves_the_days_slot_for_the_next_one() {
+        let (pub_, registry, ledger, calls) = harness();
+        let spent = Arc::new(AtomicUsize::new(0));
+        registry.register(Arc::new(StubProvider { id: "full", platforms: &["x"], calls: spent.clone(), behavior: StubBehavior::OutOfQuota }));
+        registry.register(Arc::new(StubProvider { id: "stub", platforms: &["x"], calls: calls.clone(), behavior: StubBehavior::PublishOk }));
+        let mut account = account();
+        account.provider = Some("full".into());
+        account.credential_refs.insert("stub".into(), "K".into());
+        ledger.write().await.register_account(&account, once_a_day());
+        let routes = vec![crate::types::SocialRoute { platform: "x".into(), providers: vec!["full".into(), "stub".into()] }];
+        let pub_ = Publisher { routes, ..pub_ };
+
+        let rec = pub_.publish(PublishRequest { account: account.clone(), ..request() }).await.unwrap();
+        assert_eq!(rec.state, DestinationState::Published);
+        assert_eq!(rec.provider.as_deref(), Some("stub"));
+        // The post that did go out holds the slot.
+        let second = PublishRequest { account, content_hash: "h2".into(), ..request() };
+        assert_eq!(pub_.publish(second).await.unwrap().state, DestinationState::Queued);
+        assert_eq!((spent.load(Ordering::SeqCst), calls.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_post_no_provider_would_take_is_kept_and_takes_no_slot() {
+        let (pub_, registry, ledger, calls) = harness();
+        registry.register(Arc::new(StubProvider { id: "stub", platforms: &["x"], calls: calls.clone(), behavior: StubBehavior::OutOfQuota }));
+        ledger.write().await.register_account(&account(), once_a_day());
+
+        let held = pub_.publish(request()).await.unwrap();
+        assert_eq!(held.state, DestinationState::Queued);
+        assert!(held.scheduled_for.unwrap() - chrono::Utc::now() > chrono::Duration::hours(5));
+        pub_.publish(PublishRequest { content_hash: "h2".into(), ..request() }).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the next post is not refused for spacing");
+    }
+
+    #[tokio::test]
+    async fn a_restart_does_not_forget_what_went_out_today() {
+        let (pub_, registry, ledger, calls) = harness();
+        registry.register(Arc::new(StubProvider { id: "stub", platforms: &["x"], calls: calls.clone(), behavior: StubBehavior::PublishOk }));
+        ledger.write().await.register_account(&account(), once_a_day());
+        assert_eq!(pub_.publish(request()).await.unwrap().state, DestinationState::Published);
+
+        let empty = Arc::new(tokio::sync::RwLock::new(Ledger::new(BudgetLimits::default())));
+        empty.write().await.register_account(&account(), once_a_day());
+        let restarted = Publisher { ledger: empty, ..pub_ };
+        restarted.restore_ledger().await.unwrap();
+
+        let second = PublishRequest { content_hash: "h2".into(), ..request() };
+        assert_eq!(restarted.publish(second).await.unwrap().state, DestinationState::Queued);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 

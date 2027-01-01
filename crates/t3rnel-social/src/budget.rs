@@ -300,13 +300,29 @@ impl Ledger {
     /// Record the outcome of a checked call. `counted` entries consume
     /// budget; refused pre-flight attempts do not.
     pub fn record(&mut self, account_id: &str, provider: &str, class: PostClass, counted: bool) {
-        let entry = LedgerEntry {
+        self.push(LedgerEntry {
             account_id: account_id.to_string(),
             provider: provider.to_string(),
             class,
             counted,
             at: (self.now)(),
-        };
+        });
+    }
+
+    /// Put back a post already made, so a restart does not forget today's gaps and caps.
+    /// Call oldest first.
+    pub fn restore(&mut self, account_id: &str, provider: &str, class: PostClass, at: DateTime<Utc>) {
+        self.push(LedgerEntry {
+            account_id: account_id.to_string(),
+            provider: provider.to_string(),
+            class,
+            counted: true,
+            at,
+        });
+    }
+
+    fn push(&mut self, entry: LedgerEntry) {
+        let (account_id, provider) = (entry.account_id.clone(), entry.provider.clone());
         self.account_log
             .entry(account_id.to_string())
             .or_default()
@@ -316,6 +332,16 @@ impl Ledger {
             .or_default()
             .push_back(entry);
         self.prune();
+    }
+
+    /// Give back the account's slot after a call that posted nothing, so the next provider, or the
+    /// next post, can use it. The provider's own quota stays spent: the call was made.
+    pub fn release(&mut self, account_id: &str, provider: &str) {
+        if let Some(entries) = self.account_log.get_mut(account_id) {
+            if let Some(last) = entries.iter().rposition(|e| e.provider == provider) {
+                entries.remove(last);
+            }
+        }
     }
 
     /// Report a provider failure/success for circuit-breaker accounting.
