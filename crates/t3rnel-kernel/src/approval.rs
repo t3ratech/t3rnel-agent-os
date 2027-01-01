@@ -3,6 +3,7 @@
 use chrono::Utc;
 use dashmap::DashMap;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use t3rnel_types::approval::{
     ApprovalDecision, ApprovalPolicy, ApprovalRequest, ApprovalResponse, RiskLevel,
@@ -46,23 +47,31 @@ pub enum ApprovalGate {
     BlockWithBiometric,
 }
 
-/// Path to the WhatsApp notifier, if it can be found.
-///
-/// `T3RNEL_REPO_DIR` wins; otherwise the executable's ancestors are searched,
-/// which covers a daemon started from a build directory. Returning `None` is
-/// correct rather than a fallback guess — a wrong path spawns a process that
-/// fails invisibly, which is worse than not notifying.
-fn notifier_script() -> Option<std::path::PathBuf> {
-    if let Ok(repo) = std::env::var("T3RNEL_REPO_DIR") {
-        let candidate = std::path::Path::new(&repo).join("scripts/whatsapp_notify.py");
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .map(|dir| dir.join("scripts/whatsapp_notify.py"))
-        .find(|candidate| candidate.exists())
+/// The `t3rnel-ops` program that carries operator alerts: `T3RNEL_OPS_BIN`,
+/// else `~/.local/bin/t3rnel-ops`. `None` when neither exists, so nothing is
+/// spawned that would fail unseen.
+fn alert_program(explicit: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    explicit
+        .into_iter()
+        .chain(home.map(|home| home.join(".local/bin/t3rnel-ops")))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Arguments that send one approval request to the phone through the
+/// conversations core (route kind `approval.needed`).
+fn alert_args(agent_id: &str, tool: &str, summary: &str) -> Vec<String> {
+    [
+        "emit",
+        "approval.needed",
+        "--title",
+        &format!("Approval needed: {agent_id} wants {tool}"),
+        "--body",
+        summary,
+        "--severity",
+        "warn",
+    ]
+    .map(str::to_string)
+    .to_vec()
 }
 
 impl ApprovalManager {
@@ -211,22 +220,22 @@ impl ApprovalManager {
 
             // The operator is rarely at the machine when autonomous work
             // stalls, which is exactly when an approval blocks earning.
-            // Located from the repository root rather than guessed relative to
-            // the daemon home: the two are unrelated paths, and deriving one
-            // from the other silently pointed at a script that does not exist.
-            let Some(script) = notifier_script() else {
+            let Some(program) = alert_program(
+                std::env::var_os("T3RNEL_OPS_BIN").map(PathBuf::from),
+                std::env::var_os("HOME").map(PathBuf::from),
+            ) else {
+                warn!("t3rnel-ops not found: the approval was not sent to the phone");
                 return;
             };
-            let _ = std::process::Command::new("python3")
-                .arg(script)
-                .arg("approval")
-                .arg("--title")
-                .arg(format!("{agent_id_clone} needs {tool_name_clone}"))
-                .arg("--body")
-                .arg(&summary)
+            match std::process::Command::new(program)
+                .args(alert_args(&agent_id_clone, &tool_name_clone, &summary))
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+                .status()
+            {
+                Ok(status) if status.success() => {}
+                Ok(status) => warn!("approval alert was not delivered: {status}"),
+                Err(e) => warn!("approval alert did not start: {e}"),
+            }
         });
 
         match tokio::time::timeout(timeout, rx).await {
@@ -455,6 +464,22 @@ impl ApprovalManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approval_alert_goes_through_the_rust_notifier() {
+        let args = alert_args("triage", "shell_exec", "triage wants to execute shell_exec: ls");
+        assert_eq!(&args[..2], ["emit", "approval.needed"]);
+        assert!(args.contains(&"Approval needed: triage wants shell_exec".to_string()));
+        assert!(args.contains(&"triage wants to execute shell_exec: ls".to_string()));
+
+        let home = std::env::temp_dir().join(format!("alert-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        assert_eq!(alert_program(None, Some(home.clone())), None);
+        let installed = home.join(".local/bin/t3rnel-ops");
+        std::fs::write(&installed, "").unwrap();
+        assert_eq!(alert_program(None, Some(home.clone())), Some(installed));
+        std::fs::remove_dir_all(home).unwrap();
+    }
     use std::sync::Arc;
     use t3rnel_types::approval::ApprovalPolicy;
     use t3rnel_types::config::MemoryConfig;
