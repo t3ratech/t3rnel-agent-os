@@ -491,6 +491,43 @@ fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), SignError> {
     Ok(())
 }
 
+/// Newest modification time of a Rust plugin's `Cargo.toml` and `.rs` files,
+/// leaving build output (`target`, dot directories) aside.
+fn newest_source(dir: &Path) -> std::io::Result<Option<std::time::SystemTime>> {
+    let mut newest = None;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let kind = entry.file_type()?;
+        if kind.is_dir() && name != "target" && !name.starts_with('.') {
+            newest = newest.max(newest_source(&entry.path())?);
+        } else if kind.is_file() && (name == "Cargo.toml" || name.ends_with(".rs")) {
+            newest = newest.max(Some(entry.metadata()?.modified()?));
+        }
+    }
+    Ok(newest)
+}
+
+/// Packaging copies the entry binary as it finds it, so one left over from an
+/// earlier build would be signed and installed as if it were current.
+fn refuse_stale_entry(src: &Path, entry: &str) -> Result<(), SignError> {
+    if !src.join("Cargo.toml").exists() {
+        return Ok(());
+    }
+    let Ok(built) = fs::metadata(src.join(entry)).and_then(|m| m.modified()) else {
+        // A missing entry is reported by the payload check.
+        return Ok(());
+    };
+    if newest_source(src)?.is_some_and(|changed| changed > built) {
+        return Err(SignError::Manifest(format!(
+            "entry {entry:?} is older than the plugin's sources; build it again and copy it into {}",
+            src.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Build an unsigned package directory from a plugin source dir:
 /// parses `manifest.yaml`, writes `manifest.json`, copies payload files,
 /// marks the entry executable. Does NOT write signature.bin/signer.pub —
@@ -539,6 +576,7 @@ pub fn build_package(src: &Path, dst: &Path) -> Result<PluginManifestLite, SignE
         SourceSpec::V1(m) => lite_from_v1(m),
     };
 
+    refuse_stale_entry(src, &lite.entry)?;
     if dst.exists() {
         fs::remove_dir_all(dst)?;
     }
@@ -647,6 +685,34 @@ requires:
         let d = dir.join("keys");
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_binary_older_than_the_sources_is_not_packaged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = make_src(tmp.path());
+        let dst = tmp.path().join("pkg");
+        fs::write(src.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::create_dir_all(src.join("src")).unwrap();
+        fs::write(src.join("src/lib.rs"), "// newer\n").unwrap();
+        let set = |file: &str, secs: u64| {
+            fs::File::options()
+                .write(true)
+                .open(src.join(file))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        set("Cargo.toml", 1_000);
+        set("plugin", 2_000);
+        set("src/lib.rs", 3_000);
+
+        let refused = build_package(&src, &dst).unwrap_err().to_string();
+        assert!(refused.contains("older than"), "{refused}");
+        assert!(!dst.exists(), "a refused build leaves no package behind");
+
+        set("plugin", 4_000);
+        build_package(&src, &dst).unwrap();
     }
 
     #[test]
