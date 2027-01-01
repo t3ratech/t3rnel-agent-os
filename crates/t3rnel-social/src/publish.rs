@@ -675,7 +675,7 @@ impl Publisher {
             .ok_or_else(|| SocialError::ProviderUnavailable(account.platform.clone()))?;
         // A halted account answers nobody and likes nothing. Reconcile only
         // reads state back, so it still runs.
-        if matches!(kind, ActKind::Reply | ActKind::LikeComment | ActKind::LikePost) {
+        if matches!(kind, ActKind::Comment | ActKind::Reply | ActKind::LikeComment | ActKind::LikePost) {
             if let Some(h) = self.ledger.read().await.halted(&account.id) {
                 return Err(SocialError::Refused(format!("account halted: {}", h.reason)));
             }

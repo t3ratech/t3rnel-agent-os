@@ -1078,6 +1078,77 @@ pub async fn publish_route(
     }
 }
 
+/// POST /api/social/reply — `{account_id | platform, post_id, comment_id?, text}`: a comment under a post, or an
+/// answer to a comment there. The text passes the same checks and sentinel as a new post before it goes out.
+pub async fn reply_route(
+    State(state): State<Arc<crate::routes::AppState>>,
+    axum::Json(req): axum::Json<serde_json::Value>,
+) -> axum::response::Response {
+    let Some(fabric) = &state.social_fabric else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error": "social fabric not configured"})),
+        )
+            .into_response();
+    };
+    match fabric.reply(&req).await {
+        Ok(v) => (axum::http::StatusCode::OK, axum::Json(v)).into_response(),
+        Err((status, error)) => (status, axum::Json(serde_json::json!({"error": error}))).into_response(),
+    }
+}
+
+impl SocialFabric {
+    /// One reply for a caller without a plugin. An error means nothing was posted, except a `502` from the
+    /// platform itself, which may not say.
+    async fn reply(&self, req: &Value) -> Result<Value, (axum::http::StatusCode, String)> {
+        use axum::http::StatusCode;
+        let field = |key: &str| req.get(key).and_then(Value::as_str).filter(|v| !v.trim().is_empty());
+        let bad = |why: &str| (StatusCode::BAD_REQUEST, why.to_string());
+        let (Some(post_id), Some(text)) = (field("post_id"), field("text")) else {
+            return Err(bad("post_id and text are required"));
+        };
+        // A post id becomes part of the platform's address.
+        if !post_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(bad("post_id is not a post id"));
+        }
+        let account = match (field("account_id"), field("platform")) {
+            (Some(id), _) => self.account(id).map_err(|e| bad(&e))?,
+            (None, Some(platform)) => self
+                .accounts
+                .values()
+                .filter(|a| a.platform == platform && !a.disabled)
+                .min_by_key(|a| a.id.clone())
+                .cloned()
+                .ok_or_else(|| bad("no account on that platform"))?,
+            (None, None) => return Err(bad("account_id or platform is required")),
+        };
+        if account.disabled {
+            return Err(bad("the account is disabled"));
+        }
+        let vetted = json!({"class": "manual", "content": {"text": text, "media": [], "settings": {}}});
+        let verdict = self
+            .vet(account.clone(), &vetted)
+            .await
+            .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+        let verdict: Value = serde_json::from_str(&verdict).unwrap_or_default();
+        if verdict["verdict"] != "allow" {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, format!("not posted: {}", verdict["findings"])));
+        }
+        let mut payload = json!({"post_id": post_id, "content": text});
+        let kind = match field("comment_id") {
+            Some(comment) => {
+                payload["comment_id"] = json!(comment);
+                ActKind::Reply
+            }
+            None => ActKind::Comment,
+        };
+        self.publisher
+            .act(&account, kind, payload)
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))
+    }
+}
+
 /// The fabric request for a REST publish or vet body; `None` without an account and text.
 fn rest_publish_body(req: &Value) -> Option<Value> {
     let field = |key: &str| req.get(key).and_then(Value::as_str).filter(|v| !v.is_empty());
@@ -1284,6 +1355,31 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("unknown social account"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_needs_a_post_and_a_text_the_sentinel_allows() {
+        let dir = std::env::temp_dir().join(format!("social-fabric-{}", uuid::Uuid::new_v4()));
+        let fabric = build(&config_allowing().await, &dir).unwrap().expect("fabric");
+        for bad in [
+            json!({"platform": "x", "text": "hi"}),
+            json!({"platform": "x", "post_id": "../agents/me", "text": "hi"}),
+            json!({"platform": "moltbook", "post_id": "p1", "text": "hi"}),
+            json!({"post_id": "p1", "text": "hi"}),
+        ] {
+            let (status, why) = fabric.reply(&bad).await.unwrap_err();
+            assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{bad}: {why}");
+        }
+        // Allowed text goes on to the platform, which here has no credential.
+        let (status, why) = fabric.reply(&json!({"platform": "x", "post_id": "p1", "text": "hi"})).await.unwrap_err();
+        assert_eq!(status, axum::http::StatusCode::BAD_GATEWAY, "{why}");
+
+        // With no sentinel to ask, nothing is posted.
+        let mut down = config_allowing().await;
+        down.sentinel_url = "http://127.0.0.1:9".into();
+        let fabric = build(&down, &dir).unwrap().expect("fabric");
+        let (status, why) = fabric.reply(&json!({"account_id": "x_test", "post_id": "p1", "text": "hi"})).await.unwrap_err();
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{why}");
     }
 
     #[tokio::test]

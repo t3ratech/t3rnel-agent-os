@@ -341,6 +341,7 @@ pub async fn build_router(
             "/api/social/publish",
             axum::routing::post(crate::social_fabric::publish_route),
         )
+        .route("/api/social/reply", axum::routing::post(crate::social_fabric::reply_route))
         .route("/api/social/vet", axum::routing::post(crate::social_fabric::vet_route))
         .route(
             "/api/social/records",
