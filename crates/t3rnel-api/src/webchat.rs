@@ -435,6 +435,16 @@ const WEBCHAT_HTML: &str = concat!(
     "<script nonce=\"__NONCE__\">\n",
     include_str!("../static/vendor/chart.umd.min.js"),
     "\n</script>\n",
+    // Translations come before the app code: Alpine renders labels as soon as
+    // it loads, so the dictionaries have to be there already.
+    "<script nonce=\"__NONCE__\">\n",
+    "window.__i18nCache = {\n\"en\": ",
+    include_str!("../static/i18n/en.json"),
+    ",\n\"ru\": ",
+    include_str!("../static/i18n/ru.json"),
+    "\n};\n",
+    include_str!("../static/i18n/i18n.js"),
+    "\n</script>\n",
     // App code
     "<script nonce=\"__NONCE__\">\n",
     include_str!("../static/js/api.js"),
@@ -487,6 +497,59 @@ const WEBCHAT_HTML: &str = concat!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every `t('section.name')` in the page scripts.
+    fn translation_keys(dir: &std::path::Path, keys: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                translation_keys(&path, keys);
+                continue;
+            }
+            let script = std::fs::read_to_string(&path).unwrap();
+            let pieces: Vec<&str> = script.split("t('").collect();
+            for pair in pieces.windows(2) {
+                if pair[0].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let key = pair[1].split('\'').next().unwrap();
+                let shaped = key.contains('.')
+                    && key.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'
+                    });
+                if shaped {
+                    keys.insert(key.to_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_carries_the_translations_ahead_of_the_scripts_that_use_them() {
+        let dictionaries = WEBCHAT_HTML.find("window.__i18nCache = {").unwrap();
+        let module = WEBCHAT_HTML.find("window.i18n = {").unwrap();
+        // The method's definition: the markup above the scripts already calls it.
+        let wizard = WEBCHAT_HTML.find("stepLabel(n) {").unwrap();
+        assert!(dictionaries < module && module < wizard);
+    }
+
+    #[test]
+    fn every_translation_key_the_scripts_ask_for_exists_in_each_language() {
+        let mut keys = std::collections::BTreeSet::new();
+        let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static/js");
+        translation_keys(&scripts, &mut keys);
+        assert!(keys.contains("wizard.step_welcome"));
+        for (language, text) in [
+            ("en", include_str!("../static/i18n/en.json")),
+            ("ru", include_str!("../static/i18n/ru.json")),
+        ] {
+            assert!(!text.contains("</script"), "{language} would end the script");
+            let entries: std::collections::HashMap<String, String> =
+                serde_json::from_str(text).unwrap();
+            let missing: Vec<&String> = keys.iter().filter(|k| !entries.contains_key(*k)).collect();
+            assert!(missing.is_empty(), "{language} is missing {missing:?}");
+        }
+    }
 
     #[test]
     fn no_react_build_means_no_choice_to_offer() {

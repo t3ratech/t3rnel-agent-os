@@ -521,7 +521,7 @@ function wizardPage() {
         if (res.agent_id) {
           this.createdAgent = { id: res.agent_id, name: res.name || name };
           this.setupSummary.agent = res.name || name;
-          T3rnelToast.success((window.i18n ? window.i18n.t('wizard.agent_created') : 'Agent') + ' "' + (res.name || name) + '" ' + (window.i18n ? window.i18n.t('wizard.agent_created_suffix') || 'created' : 'created'));
+          T3rnelToast.success((window.i18n ? window.i18n.t('wizard.agent_created') : 'Agent created') + ': ' + (res.name || name));
           await Alpine.store('app').refreshAgents();
         } else {
           T3rnelToast.error((window.i18n ? window.i18n.t('wizard.failed_create_agent') : 'Failed:') + ' ' + (res.error || 'Unknown error'));

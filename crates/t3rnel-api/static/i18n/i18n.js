@@ -19,40 +19,21 @@
   let isInitialized = false;
 
   /**
-   * Load translations from a JSON file
+   * The dictionary for a language. The server embeds them in the page as
+   * window.__i18nCache; English stands in for one that is missing.
    * @param {string} lang - Language code (en, ru)
-   * @returns {Promise<Object>} Translation object
+   * @returns {Object} Translation object
    */
-  async function loadTranslations(lang) {
-    try {
-      // Use cached translations if available
-      if (window.__i18nCache && window.__i18nCache[lang]) {
-        return window.__i18nCache[lang];
-      }
+  function loadTranslations(lang) {
+    const cache = window.__i18nCache || {};
+    return cache[lang] || cache.en || {};
+  }
 
-      const response = await fetch(`/i18n/${lang}.json`);
-      if (!response.ok) {
-        console.warn(`[i18n] Failed to load ${lang}.json, falling back to en`);
-        if (lang !== 'en') {
-          return loadTranslations('en');
-        }
-        return {};
-      }
-
-      const data = await response.json();
-      
-      // Cache for future use
-      if (!window.__i18nCache) window.__i18nCache = {};
-      window.__i18nCache[lang] = data;
-      
-      return data;
-    } catch (error) {
-      console.error(`[i18n] Error loading translations for ${lang}:`, error);
-      if (lang !== 'en') {
-        return loadTranslations('en');
-      }
-      return {};
-    }
+  /** The stored choice, else the browser's language, else English. */
+  function preferredLanguage() {
+    const stored = localStorage.getItem('t3rnel_language');
+    if (stored) return stored;
+    return (navigator.language || '').startsWith('ru') ? 'ru' : 'en';
   }
 
   /**
@@ -149,7 +130,7 @@
     }
 
     currentLang = lang;
-    translations = await loadTranslations(lang);
+    translations = loadTranslations(lang);
     isInitialized = true;
 
     // Save preference
@@ -179,24 +160,7 @@
    * Loads language preference and applies translations
    */
   async function init() {
-    // Determine language priority:
-    // 1. localStorage (user preference)
-    // 2. Browser language
-    // 3. Default to English
-
-    let lang = localStorage.getItem('t3rnel_language');
-    
-    if (!lang) {
-      // Try to detect browser language
-      const browserLang = navigator.language || navigator.userLanguage || '';
-      if (browserLang.startsWith('ru')) {
-        lang = 'ru';
-      } else {
-        lang = 'en';
-      }
-    }
-
-    await setLanguage(lang, false);
+    await setLanguage(preferredLanguage(), false);
   }
 
   /**
@@ -219,6 +183,12 @@
     init,
     isInitialized: () => isInitialized
   };
+
+  // Alpine renders its labels before DOMContentLoaded, so the dictionary has to
+  // be in place as soon as this script runs.
+  currentLang = preferredLanguage();
+  translations = loadTranslations(currentLang);
+  isInitialized = true;
 
   // Auto-initialize when DOM is ready
   if (document.readyState === 'loading') {
