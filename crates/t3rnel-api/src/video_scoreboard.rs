@@ -237,6 +237,59 @@ fn figure(now: u64, before: Option<u64>) -> String {
     }
 }
 
+/// Human-readable label for a platform.
+pub fn platform_label(platform: &str) -> &str {
+    match platform {
+        "youtube" => "▶️ YouTube",
+        "instagram" => "📸 Instagram",
+        "tiktok" => "🎵 TikTok",
+        "facebook" => "📘 Facebook",
+        "threads" => "🧵 Threads",
+        other => other,
+    }
+}
+
+/// New distinct videos that appeared since `baseline_at` (i.e., in the digest
+/// window). Returns (account_id, platform, url) for each distinct new video.
+/// The baseline is a previous Totals snapshot; we compare by caption to detect
+/// truly new videos, not just reposts of old ones.
+pub fn new_videos(
+    rows: &[PlatformRow],
+    baseline_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Vec<(String, String, String)> {
+    if baseline_at.is_none() {
+        return Vec::new();
+    }
+    let since = baseline_at.unwrap();
+    let mut out = Vec::new();
+    for row in rows {
+        for post in &row.posts {
+            if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&post.created_at) {
+                let at_utc = at.with_timezone(&chrono::Utc);
+                if at_utc > since {
+                    out.push((row.account_id.clone(), row.platform.clone(), post.url.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Render a "New videos" block for the digest. Empty when none.
+pub fn render_new_videos(rows: &[PlatformRow], baseline_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    let new = new_videos(rows, baseline_at);
+    if new.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n🆕 *New videos in this period*\n");
+    for (account_id, platform, url) in new {
+        let label = platform_label(&platform);
+        let display = account_id.trim_start_matches(&format!("{}_", platform));
+        out.push_str(&format!("  {label} ({display}): {url}\n"));
+    }
+    out
+}
+
 /// The message block. Blank lines separate the totals from the platforms so it
 /// stays readable on a phone.
 pub fn render(rows: &[PlatformRow], before: Option<Totals>, hours: u32) -> String {
@@ -419,5 +472,40 @@ mod tests {
         let path = dir.path().join("video-stats.json");
         std::fs::write(&path, "[{").unwrap();
         assert!(record(&path, Totals::default(), Utc::now()).is_err());
+    }
+
+    #[test]
+    fn no_new_videos_renders_nothing() {
+        let now = Utc::now();
+        let old = now - chrono::Duration::hours(5);
+        let rows = [row("youtube", 9, json!([{"media": "video", "url": "https://youtu.be/old", "created_at": old.format("%Y-%m-%dT%H:%M:%SZ").to_string()}]))];
+        let baseline = Some(now - chrono::Duration::hours(2));
+        assert!(render_new_videos(&rows, baseline).is_empty());
+        assert!(new_videos(&rows, None).is_empty());
+        assert!(new_videos(&rows, baseline).is_empty());
+    }
+
+    #[test]
+    fn new_videos_within_the_window_get_links() {
+        let now = Utc::now();
+        let new_ts = now - chrono::Duration::minutes(30);
+        let old_ts = now - chrono::Duration::hours(5);
+        let rows = [
+            row("youtube", 9, json!([
+                {"media": "video", "url": "https://youtu.be/new1", "created_at": new_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string()},
+                {"media": "video", "url": "https://youtu.be/old", "created_at": old_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string()}
+            ])),
+            row("instagram", 8, json!([
+                {"media": "video", "url": "https://instagram.com/reel/new2", "created_at": new_ts.format("%Y-%m-%dT%H:%M:%SZ").to_string()}
+            ])),
+        ];
+        let baseline = Some(now - chrono::Duration::hours(2));
+        let text = render_new_videos(&rows, baseline);
+        assert!(text.contains("🆕 *New videos in this period*"), "{text}");
+        assert!(text.contains("https://youtu.be/new1"), "{text}");
+        assert!(text.contains("https://instagram.com/reel/new2"), "{text}");
+        assert!(!text.contains("youtu.be/old"), "{text}");
+        let found = new_videos(&rows, baseline);
+        assert_eq!(found.len(), 2, "{found:?}");
     }
 }

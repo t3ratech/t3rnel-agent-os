@@ -263,12 +263,12 @@ impl SocialFabric {
     }
 
     /// Read every enabled video account and render the scoreboard, with the
-    /// change over the last `hours`.
+    /// change over the last `hours`. Returns (scoreboard_text, rows, baseline_at).
     pub async fn video_scoreboard(
         &self,
         now: chrono::DateTime<chrono::Utc>,
         hours: u32,
-    ) -> (String, Vec<crate::video_scoreboard::PlatformRow>) {
+    ) -> (String, Vec<crate::video_scoreboard::PlatformRow>, Option<chrono::DateTime<chrono::Utc>>) {
         use crate::video_scoreboard as board;
         let mut accounts: Vec<(&String, &SocialAccount)> = self
             .accounts
@@ -313,8 +313,11 @@ impl SocialFabric {
                 }),
             None => Vec::new(),
         };
-        let text = board::render(&rows, board::baseline(&history, now, hours), hours);
-        (text, rows)
+        let baseline = board::baseline(&history, now, hours);
+        let cutoff = now - chrono::Duration::hours(i64::from(hours)) + chrono::Duration::minutes(5);
+        let baseline_at = history.iter().filter(|s| s.at <= cutoff).max_by_key(|s| s.at).map(|s| s.at);
+        let text = board::render(&rows, baseline, hours);
+        (text, rows, baseline_at)
     }
 
     /// Build and send one digest. The state (last-sent time and the stats it
@@ -500,10 +503,12 @@ impl SocialFabric {
                 .collect::<Vec<_>>(),
         );
 
-        let (mut scoreboard, _) = self.video_scoreboard(now, period).await;
+        let (mut scoreboard, rows, baseline_at) = self.video_scoreboard(now, period).await;
+        let new_videos = crate::video_scoreboard::render_new_videos(&rows, baseline_at);
         if !scoreboard.is_empty() {
             scoreboard.push_str("\n\n");
         }
+        let scoreboard = format!("{}{}", scoreboard, new_videos);
 
         let mut sent = 0;
         for (enabled, kind, title, body) in [
@@ -1676,7 +1681,7 @@ pub async fn videos_route(
             .into_response();
     };
     let hours = query.hours.unwrap_or(24).clamp(1, 168);
-    let (text, rows) = fabric.video_scoreboard(chrono::Utc::now(), hours).await;
+    let (text, rows, _baseline_at) = fabric.video_scoreboard(chrono::Utc::now(), hours).await;
     let mut body = serde_json::json!({
         "text": text,
         "totals": crate::video_scoreboard::totals(&rows),
